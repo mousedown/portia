@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { expect } from "vitest";
 import { must, spawnExec } from "../../../src/core/exec";
 import { runPath } from "../../../src/core/rundir";
 import type { RunRow } from "../../../src/core/types";
@@ -307,8 +308,12 @@ export class FilingTracker extends FakeTracker {
 	}
 }
 
-/** A module a child of the epic adds, loaded by path so this file compiles before it exists. */
+/**
+ * A module a child of the epic adds, loaded by path so this file compiles before it exists.
+ * Until it does, the spec fails on this assertion rather than on the import.
+ */
 async function load<T>(path: string): Promise<T> {
+	expect(existsSync(path), `${path} exists`).toBe(true);
 	return (await import(/* @vite-ignore */ path)) as T;
 }
 
