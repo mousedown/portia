@@ -157,7 +157,7 @@ it("reviews no child by default; a review.child gets its timeout and onFindings 
 		expect(ProfileSchema.safeParse({ ...acme, review }).success).toBe(false);
 });
 
-it("a waveGate names only gates.epic steps; it is off by default", () => {
+it("a waveGate names only gates.epic steps", () => {
 	const base = {
 		...testProfile(),
 		gates: {
@@ -166,7 +166,6 @@ it("a waveGate names only gates.epic steps; it is off by default", () => {
 			epic: [{ name: "unit", cmd: "bun test", heavy: true, cwd: "root" }],
 		},
 	};
-	expect(testProfile().waveGate).toBeUndefined();
 	expect(
 		ProfileSchema.parse({ ...base, waveGate: { steps: ["unit"] } }).waveGate,
 	).toEqual({ steps: ["unit"] });
@@ -181,7 +180,4 @@ it("a waveGate names only gates.epic steps; it is off by default", () => {
 			message: "'integration' is not a gates.epic step (unit)",
 		}),
 	]);
-	expect(
-		ProfileSchema.safeParse({ ...base, waveGate: { steps: [] } }).success,
-	).toBe(false);
 });

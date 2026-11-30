@@ -47,6 +47,8 @@ export interface Totals {
 	reworkShare: { tokens: number; minutes: number };
 	epicGateFailures: number;
 	waveGateFailures: number;
+	/** Runs in which a wave gate ran at least once, so "caught none" is told from "never ran". */
+	waveGateRuns: number;
 	decisions: RunMetrics["decisions"];
 	decisionsPerChild: number;
 	gateFailures: { step: string; count: number }[];
@@ -60,6 +62,8 @@ export interface Detail {
 	attempts: (Classified & { answer?: string })[];
 	epicGate: (EpicGateFailure & Located)[];
 	waveGate: (WaveGateFailure & Located)[];
+	/** Per run, each wave gate it ran; empty when none did. */
+	waveGates: RunWaveGates[];
 }
 
 /** The parked cause split by what the park was on. */
@@ -69,11 +73,41 @@ export interface ParkTotal {
 	tokens: number;
 }
 
+/** One wave gate a run ran: the wave it followed, the steps that ran, and whether it passed. */
+export interface WaveGateRan {
+	wave: number;
+	steps: string[];
+	ok: boolean;
+}
+
+/** Whether a run's wave gate ran at all, so "caught nothing" is told apart from "never ran". */
+export interface RunWaveGates {
+	run: string;
+	ran: WaveGateRan[];
+}
+
 export interface Insights {
 	totals: Totals;
 	causes: CauseTotal[];
 	parks: ParkTotal[];
 	detail?: Detail;
+}
+
+function waveGatesRan(run: Run): RunWaveGates {
+	const ran = run.rows.flatMap((r) =>
+		r.stage === "wave-gate" && r.data?.wave !== undefined
+			? [
+					{
+						wave: Number(r.data.wave),
+						steps: (Array.isArray(r.data.steps) ? r.data.steps : []).map(
+							(s: { name?: unknown }) => String(s?.name),
+						),
+						ok: r.status === "pass",
+					},
+				]
+			: [],
+	);
+	return { run: run.key, ran };
 }
 
 function gateFailures(run: Run): {
@@ -159,6 +193,7 @@ export function insights(
 	const gates = runs.map(gateFailures);
 	const epic = gates.flatMap((g) => g.epic);
 	const wave = gates.flatMap((g) => g.wave);
+	const waveGates = runs.map(waveGatesRan);
 	const children = runs.reduce((s, r) => s + r.plan.children.length, 0);
 	const tokens = sum((m) => m.tokens);
 	const workMinutes = Math.round(sum((m) => m.workMinutes) * 10) / 10;
@@ -205,6 +240,7 @@ export function insights(
 		},
 		epicGateFailures: epic.length,
 		waveGateFailures: wave.length,
+		waveGateRuns: waveGates.filter((g) => g.ran.length).length,
 		decisions,
 		decisionsPerChild: children
 			? Math.round(((decisions.signoffs + decisions.parks) / children) * 100) /
@@ -232,6 +268,7 @@ export function insights(
 						attempts: wasted,
 						epicGate: epic,
 						waveGate: wave,
+						waveGates,
 					},
 				}
 			: {}),
@@ -277,13 +314,15 @@ export function renderInsights(r: Insights): string {
 		for (const p of parks)
 			lines.push(`  ${p.on} — ${p.count} attempt(s), ${n(p.tokens)} tokens`);
 	}
-	if (t.waveGate.length) {
-		lines.push("", "Wave gate");
-		for (const w of t.waveGate)
-			lines.push(
+	lines.push(
+		"",
+		"Wave gate",
+		`  ran in ${t.waveGateRuns} of ${t.runs} run(s)`,
+		...t.waveGate.map(
+			(w) =>
 				`  wave ${w.wave} failed at ${w.step}, covering ${w.children} child(ren)`,
-			);
-	}
+		),
+	);
 	lines.push("", "Epic gate");
 	if (!t.epicGate.length) lines.push("  no failures");
 	for (const e of t.epicGate)
@@ -307,6 +346,12 @@ export function renderInsights(r: Insights): string {
 				`  ${a.run} ${a.child} attempt ${a.attempt}: ${what} — ${n(a.tokens)} tokens, ${a.minutes} min`,
 			);
 		}
+		for (const g of r.detail.waveGates)
+			lines.push(
+				g.ran.length
+					? `  ${g.run} wave gates: ${g.ran.map((w) => `wave ${w.wave} ${w.ok ? "passed" : "failed"} (${w.steps.join(", ") || "no steps"})`).join("; ")}`
+					: `  ${g.run} wave gates: none ran`,
+			);
 		for (const w of r.detail.waveGate)
 			lines.push(
 				`  ${w.run} wave ${w.wave} gate failed at ${w.step}, ${w.at} (${w.children} child(ren))`,

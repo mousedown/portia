@@ -107,6 +107,16 @@ const Workers = z
 		/** Minutes an account is skipped after a usage limit whose message names no reset time. */
 		limitCooldownMin: z.number().positive().default(60),
 		/**
+		 * Seconds any one command a worker probe runs (`git log`, `git status`, `ps`) may take
+		 * before it is killed and the probe counts it as no progress seen.
+		 */
+		probeTimeoutSec: z.number().positive().default(30),
+		/**
+		 * Minutes one `portia worker wait` may wait in all before it returns a stall, so a wait
+		 * never holds drive for good. The worker itself is left running.
+		 */
+		waitMin: z.number().positive().default(240),
+		/**
 		 * What each detached worker role loads beyond its own built-in tools (see `ROLE_TOOLS`):
 		 * more built-ins, and the MCP servers it may use, as in a `.mcp.json`'s `mcpServers`.
 		 * No other MCP server is loaded.
@@ -310,14 +320,60 @@ const ProfileFields = z.object({
 	/** The former name of `regressionGuard`, still accepted. */
 	ratchet: z.boolean().optional(),
 	/**
-	 * Optional: absent, waves follow each other as soon as the earlier ones land. Set, these
-	 * `gates.epic` steps run once on the integration tip after each wave lands
-	 * (`portia gate wave`), and the next wave waits for them to pass.
+	 * The `gates.epic` steps run once after each wave but the last, on the integration tip
+	 * brought up to main (`portia gate wave`); the next wave waits for them to pass. Absent,
+	 * every `gates.epic` step runs; `{ steps: [] }` turns the wave gate off, and waves then
+	 * follow each other as soon as the earlier ones land.
 	 */
 	waveGate: z
-		.object({ steps: z.array(z.string().min(1)).nonempty() })
+		.object({ steps: z.array(z.string().min(1)) })
 		.strict()
 		.optional(),
+	/**
+	 * When drive counts a run as stalled: a child is ready and nothing was dispatched, landed
+	 * or gated for `afterMinutes`, or one background land, wait or gate job has been busy for
+	 * `jobMinutes`.
+	 */
+	stall: z
+		.object({
+			afterMinutes: z.number().positive().default(30),
+			jobMinutes: z.number().positive().default(60),
+		})
+		.strict()
+		.prefault({}),
+	/**
+	 * Optional: absent, a question waits on the person however long it takes. Set, a question
+	 * still unanswered after `defaultAfterMinutes` takes the worker's recommended answer.
+	 */
+	questions: z
+		.object({ defaultAfterMinutes: z.number().positive().optional() })
+		.strict()
+		.optional(),
+	/**
+	 * What `portia insights` acts on. `file`: `--file` files a finished run's causes costing more
+	 * than `fileAbove` (tokens or minutes) as issues; without it `--file` only prints them.
+	 * `reviewMisses`: a kind of defect the child review missed on two or more epics is added
+	 * to that repository's review brief as a named check.
+	 */
+	insights: z
+		.object({
+			file: z.boolean().default(false),
+			fileAbove: z
+				.object({
+					tokens: z.number().positive().optional(),
+					minutes: z.number().positive().optional(),
+				})
+				.strict()
+				.optional(),
+			reviewMisses: z.boolean().default(false),
+		})
+		.strict()
+		.prefault({}),
+	/**
+	 * Optional: an epic with fewer children than this is small enough to run without Portia;
+	 * `portia plan` says so and stops unless forced.
+	 */
+	minChildren: z.number().int().positive().optional(),
 	/**
 	 * How children wait for each other. `waves` (the default): a wave starts once every
 	 * earlier wave has landed. `needs`: a child starts once the spine, its declared needs
@@ -364,10 +420,23 @@ export const ProfileSchema = ProfileFields.superRefine((p, ctx) => {
 				path: ["waveGate", "steps", i],
 				message: `'${name}' is not a gates.epic step (${epic.join(", ") || "none"})`,
 			});
-}).transform(({ ratchet, regressionGuard, ...p }) => ({
+}).transform(({ ratchet, regressionGuard, waveGate, ...p }) => ({
 	...p,
 	regressionGuard: regressionGuard ?? ratchet ?? true,
+	waveGate: waveGateOf(waveGate, p.gates.epic),
 }));
+
+/**
+ * The wave gate a profile runs: the steps it names, or every epic gate step when it names
+ * none. No steps, named or from the epic gate, is no wave gate.
+ */
+function waveGateOf(
+	named: { steps: string[] } | undefined,
+	epic: { name: string }[],
+): { steps: string[] } | undefined {
+	const steps = named ? named.steps : epic.map((s) => s.name);
+	return steps.length ? { steps } : undefined;
+}
 export type Profile = z.infer<typeof ProfileSchema>;
 
 /** Whether a touch glob can reach a file a sensitive glob covers, by their static bases. */
