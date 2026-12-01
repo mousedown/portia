@@ -1,4 +1,11 @@
-import { chmodSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -17,7 +24,14 @@ import {
 
 let run: Run | undefined;
 const pids: number[] = [];
+// Each file lists, per fsmonitor call, the git that called it and the monitor's `sleep`.
+const pidFiles: string[] = [];
 afterEach(async () => {
+	// The git goes first, so it does not call the monitor again once its `sleep` is gone.
+	for (const f of pidFiles.splice(0))
+		if (existsSync(f))
+			for (const n of readFileSync(f, "utf8").split(/\s+/))
+				if (Number(n) > 0) pids.push(Number(n));
 	for (const p of pids.splice(0)) kill(p);
 	await run?.done();
 	run = undefined;
@@ -35,10 +49,24 @@ it("L2: Given a probe git status that never returns, Then it is killed within it
 	await git("config", "user.name", "L2");
 	writeFileSync(join(worktree, "a.txt"), "a\n");
 	await git("add", "-A");
-	await git("commit", "-q", "-m", "a");
+	// The last commit is an hour old, so it is no sign of recent progress.
+	const anHourAgo = new Date(Date.now() - HOUR).toISOString();
+	await must(spawnExec, "git", ["commit", "-q", "-m", "a"], {
+		cwd: worktree,
+		env: {
+			...(process.env as Record<string, string>),
+			GIT_AUTHOR_DATE: anHourAgo,
+			GIT_COMMITTER_DATE: anHourAgo,
+		},
+	});
 	// A filesystem monitor that never answers: every `git status` here waits on it for good.
 	const monitor = join(root, "monitor.sh");
-	writeFileSync(monitor, "#!/bin/sh\nexec sleep 3600\n");
+	const monitorPids = join(root, "monitor.pids");
+	pidFiles.push(monitorPids);
+	writeFileSync(
+		monitor,
+		`#!/bin/sh\necho $PPID $$ >> '${monitorPids}'\nexec sleep 3600\n`,
+	);
 	chmodSync(monitor, 0o755);
 	await git("config", "core.fsmonitor", monitor);
 	writeFileSync(join(worktree, "b.txt"), "b\n");
@@ -60,7 +88,8 @@ it("L2: Given a probe git status that never returns, Then it is killed within it
 		result: join(root, "result.json"),
 		startedAt: old.toISOString(),
 	};
-	// Each probe command may take two seconds before it is killed.
+	// Each probe command may take two seconds before it is killed. `probeTimeoutMs` is the
+	// probe's timeout per command, which drive takes from the profile's `workers.probeTimeoutSec`.
 	const ctx = { exec: realExec, stallMin: 30, probeTimeoutMs: 2_000 };
 
 	const started = Date.now();

@@ -99,6 +99,19 @@ function stopWorkers(dir: string) {
 }
 
 /**
+ * Every process whose command line names the run's directory: each worker any drive of the
+ * run started, by any attempt, including one a drive the test gave up on started late.
+ */
+function stopStragglers(root: string) {
+	let out = "";
+	try {
+		out = execFileSync("pgrep", ["-f", root], { encoding: "utf8" });
+	} catch {}
+	for (const pid of out.split("\n").map(Number))
+		if (pid > 0 && pid !== process.pid) kill(pid);
+}
+
+/**
  * The drive fixture run (parent GH-1, spine GH-2, GH-3 and GH-4 in wave 1) with detached
  * workers behaving as `workers` says, and `profile` added to its profile.
  */
@@ -164,6 +177,7 @@ export async function fixtureRun(
 		},
 		async done() {
 			stopWorkers(runPath(PARENT));
+			stopStragglers(root);
 			if (saved === undefined) delete process.env.RUNS_WORKER;
 			else process.env.RUNS_WORKER = saved;
 			await done();
