@@ -826,10 +826,12 @@ async function landAlone(
 	): Promise<LandOutcome | Regate> => {
 		const report = await exitGate(ctx, key, cwd, onto, landed);
 		if (!report.ok) return gateFailed(report);
+		if (signal?.aborted) return cancelled(key);
 		if ((await revParse(ctx, "HEAD", cwd)) !== sha)
 			return { regate: `${key}'s worktree moved while its gate ran` };
 		const blocked = await review(onto, sha);
 		if (blocked) return blocked;
+		if (signal?.aborted) return cancelled(key);
 		if (isDryRun()) {
 			console.error(
 				`[dry-run] would push ${key} onto ${base}, transition and record landed`,
@@ -839,6 +841,7 @@ async function landAlone(
 		return withLock(
 			dir,
 			async (): Promise<LandOutcome | Regate> => {
+				if (signal?.aborted) return cancelled(key);
 				await must(exec, "git", ["fetch", "origin", base], { cwd });
 				const tip = await revParse(ctx, `origin/${base}`, cwd);
 				if (tip !== onto)
@@ -1032,6 +1035,7 @@ async function landAlone(
 		return withLock(
 			dir,
 			async (): Promise<LandOutcome | Regate> => {
+				if (signal?.aborted) return cancelled(key);
 				const moved = await checkPinned(ctx, cwd, base, branch, pushed);
 				if (moved) return moved;
 				const merged = await exec(

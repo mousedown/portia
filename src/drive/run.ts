@@ -572,7 +572,8 @@ export async function drive(parent: string): Promise<DriveResult> {
 						// A job may have finished in the moment it came due: let it settle, and
 						// stop only if the same stop still stands.
 						await sleep(0);
-						if (!ended && overdue()) return await finish(late);
+						const still = !ended && overdue();
+						if (still) return await finish(still);
 						break;
 					}
 					await settle();

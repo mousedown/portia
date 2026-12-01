@@ -102,3 +102,16 @@ it("records a land that finishes as its deadline passes instead of stopping on i
 	expect(JSON.stringify(r.stop)).not.toContain("stall.jobMinutes");
 	expect(r.steps.some((s) => s.step === "land" && s.ok)).toBe(true);
 });
+
+it("stops naming the land that is still overdue after the yield, and a cancelled land is not recorded landed", async () => {
+	h.land = (s) =>
+		new Promise((res) =>
+			s?.addEventListener("abort", () =>
+				res({ status: "failed", reason: "the land was cancelled" }),
+			),
+		);
+	const r = await drive("ACME-0");
+	expect(r.stop.kind).toBe("error");
+	expect(JSON.stringify(r.stop)).toContain("ACME-2");
+	expect(r.steps.some((s) => s.step === "land" && s.ok)).toBe(false);
+});
