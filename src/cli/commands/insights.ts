@@ -1,6 +1,7 @@
 import { EXIT, PortiaProblem } from "../../core/exit";
+import { checkRunOwner } from "../../core/rundir";
 import { listRuns } from "../../core/runs";
-import { fileFilings, planFilings } from "../../insights/file";
+import { fileFilings, isFinished, planFilings } from "../../insights/file";
 import { insights, renderInsights } from "../../insights/report";
 import { cliContext } from "../context";
 import type { Command } from "../main";
@@ -34,7 +35,11 @@ export const insightsCommand: Command = async (args, io) => {
 		if (!keys.length) throw new PortiaProblem(USAGE);
 		if (!ctx) throw new PortiaProblem("--file needs a profile");
 		const { file, fileAbove } = ctx.profile.insights;
-		const filings = planFilings(runs, fileAbove ?? {}, globs);
+		for (const r of runs) checkRunOwner(r.key);
+		const finished = runs.filter(isFinished);
+		for (const r of runs)
+			if (!finished.includes(r)) io.err(`${r.key}: not finished, not filed`);
+		const filings = planFilings(finished, fileAbove ?? {}, globs);
 		if (!file) {
 			io.out(
 				filings.length
@@ -45,7 +50,7 @@ export const insightsCommand: Command = async (args, io) => {
 			);
 			return EXIT.OK;
 		}
-		const done = await fileFilings(ctx.tracker, filings);
+		const done = filings.length ? await fileFilings(ctx.tracker, filings) : [];
 		io.out(
 			done.length
 				? done.map((d) => `${d.action} ${d.key}: ${d.cause}`).join("\n")

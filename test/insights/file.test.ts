@@ -57,6 +57,22 @@ describe("fileFilings", () => {
 		expect((await fileFilings(t, [filing]))[0]?.action).toBe("filed");
 	});
 
+	it("finds the open issue when the tracker dropped its label", async () => {
+		const t = new Filer();
+		await fileFilings(t, [filing]);
+		(await t.issue("GH-900")).labels = [];
+		expect((await fileFilings(t, [filing]))[0]?.action).toBe("commented");
+		expect(t.made).toBe(1);
+	});
+
+	it("does not take a longer cause's marker for this one", async () => {
+		const t = new Filer();
+		await fileFilings(t, [
+			{ ...filing, description: "insights-cause: child-gate:test-2\n\nbody" },
+		]);
+		expect((await fileFilings(t, [filing]))[0]?.action).toBe("filed");
+	});
+
 	it("fails on a tracker that cannot file", async () => {
 		await expect(fileFilings(new FakeTracker(), [filing])).rejects.toThrow();
 	});

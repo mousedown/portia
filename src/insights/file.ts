@@ -133,6 +133,20 @@ const over = (c: Spent, above: FileAbove) =>
 	(above.tokens !== undefined && c.tokens > above.tokens) ||
 	(above.minutes !== undefined && c.minutes > above.minutes);
 
+/** A run is finished when its epic gate passed, or every child of its plan landed or was closed. */
+export function isFinished(run: Run): boolean {
+	if (run.rows.some((r) => r.stage === "epic" && r.status === "pass"))
+		return true;
+	const closed = new Set(run.plan.closed ?? []);
+	const landed = new Set(
+		run.rows.filter((r) => r.stage === "landed").map((r) => r.child),
+	);
+	return (
+		run.plan.children.length > 0 &&
+		run.plan.children.every((c) => landed.has(c.key) || closed.has(c.key))
+	);
+}
+
 /**
  * The run's causes that cost more than `above`, each as a filing. Infra is not the child's
  * fault, so it is never filed. A cause classified unknown carries its raw failure text.
@@ -183,10 +197,15 @@ export async function fileFilings(
 		throw new Error("this tracker cannot file issues");
 	const out: Filed[] = [];
 	for (const f of filings) {
-		const open = await tracker.searchIssues({ labels: [f.label], open: true });
-		const found = open.find((i) =>
-			i.description.includes(`${MARKER} ${f.cause}`),
-		);
+		const carries = (i: { description: string }) =>
+			i.description
+				.split("\n")
+				.some((l) => l.trim() === `${MARKER} ${f.cause}`);
+		// A tracker can drop a label it does not know, so the marker line decides, not the label.
+		const found =
+			(await tracker.searchIssues({ labels: [f.label], open: true })).find(
+				carries,
+			) ?? (await tracker.searchIssues({ open: true })).find(carries);
 		if (found) {
 			await tracker.comment(found.key, f.comment);
 			out.push({ cause: f.cause, action: "commented", key: found.key });
