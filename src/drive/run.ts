@@ -36,6 +36,7 @@ import {
 	scriptQuestions,
 	scriptSpecs,
 } from "./answers";
+import { diagnoseStall } from "./stall";
 import {
 	type Called,
 	call,
@@ -377,7 +378,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 		// returns ends the drive, once every land under way has finished.
 		const busy = new Map<
 			string,
-			{ kind: "land" | "wait"; done: Promise<void> }
+			{ kind: "land" | "wait"; done: Promise<void>; since: number }
 		>();
 		let ended: Stop | undefined;
 		const background = (
@@ -398,9 +399,48 @@ export async function drive(parent: string): Promise<DriveResult> {
 					},
 				)
 				.finally(() => busy.delete(child));
-			busy.set(child, { kind, done });
+			busy.set(child, { kind, done, since: Date.now() });
 		};
-		const settle = () => Promise.race([...busy.values()].map((b) => b.done));
+		// Wake at least this often, so resume runs again and lands what is ready even when
+		// one job never finishes.
+		const SETTLE_TICK_MS = 60_000;
+		const settle = async () => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const tick = new Promise<void>((r) => {
+				timer = setTimeout(r, SETTLE_TICK_MS);
+			});
+			try {
+				await Promise.race([...[...busy.values()].map((b) => b.done), tick]);
+			} finally {
+				clearTimeout(timer);
+			}
+		};
+		// The stop for a job busy past the profile's limit, or for a stall the sentinel finds.
+		const overdue = (): Stop | undefined => {
+			const now = Date.now();
+			const jobs = [...busy].map(([child, b]) => ({
+				child,
+				kind: b.kind,
+				since: b.since,
+			}));
+			const limit = profile.stall.jobMinutes * 60_000;
+			const slow = jobs.find((j) => now - j.since >= limit);
+			if (slow)
+				return {
+					kind: "error",
+					message: `${slow.child}: the ${slow.kind} job has been busy for ${Math.round((now - slow.since) / 60_000)} minutes, past stall.jobMinutes (${profile.stall.jobMinutes})`,
+				};
+			const stall = diagnoseStall(
+				{ plan, rows: readRows(dir).rows, dir, profile, busy: jobs },
+				now,
+			);
+			return stall
+				? {
+						kind: "error",
+						message: `${stall.child}: stalled since ${stall.since}: ${stall.holds.map((h) => h.detail).join("; ")}`,
+					}
+				: undefined;
+		};
 		let landedHere = false;
 		let epicRan = false;
 		// Never return with a land half done; a worker wait is safe to leave, its worker goes on.
@@ -481,9 +521,12 @@ export async function drive(parent: string): Promise<DriveResult> {
 			switch (move.do) {
 				case "stop":
 					return await finish(move.stop);
-				case "settle":
+				case "settle": {
+					const late = overdue();
+					if (late) return await finish(late);
 					await settle();
 					break;
+				}
 				case "hold": {
 					held.set(move.child, move.stop);
 					// An amendment worker needs no one to start it: start it now, so its diff is
