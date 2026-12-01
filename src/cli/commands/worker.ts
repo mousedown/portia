@@ -143,6 +143,21 @@ export const workerCommand: Command = async (args, io) => {
 	// Siblings parked while this worker runs are reminded from here, at most once a minute.
 	let reminded = 0;
 	for (;;) {
+		// A fresh dispatch supersedes this attempt: leave it unrecorded for the next wait.
+		const latest = readRows(dir)
+			.rows.filter((r) => r.child === key && r.stage === "dispatched")
+			.at(-1);
+		if (latest && latest.attempt !== rec.attempt) {
+			const stale = {
+				status: "failed" as const,
+				duplicate: true,
+				stale: true,
+				outside: [],
+				message: `attempt ${rec.attempt} was superseded by attempt ${latest.attempt}; nothing applied`,
+			};
+			io.out(JSON.stringify(stale));
+			return resultExit(stale);
+		}
 		if (Date.now() - reminded >= 60_000) {
 			reminded = Date.now();
 			await remindQuietly(dir, parent, {
