@@ -476,6 +476,19 @@ describe("probe and collect", () => {
 		expect(await probe(s.rec, ctx(T0 + 46 * MIN))).toEqual({ state: "alive" });
 	});
 
+	it("a record without an identity whose pid now holds a process started long after the worker is not running", async () => {
+		const s = started();
+		const procs: Procs = {
+			...s.procs,
+			identity: () => "Thu Jan  1 11:30:00 2026",
+		};
+		const rec: WorkerRecord = { ...s.rec, proc: undefined };
+		expect(running(rec, procs)).toBe(false);
+		expect((await probe(rec, { ...at(s, T0 + 5 * MIN), procs })).state).toBe(
+			"stalled",
+		);
+	});
+
 	it("a quiet record without an identity is collected without signalling its pid", async () => {
 		const s = started();
 		const procs: Procs = { ...s.procs, identity: () => undefined };

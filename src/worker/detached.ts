@@ -277,7 +277,15 @@ export const verified = (rec: WorkerRecord, p: Procs = procs): boolean =>
 
 export function running(rec: WorkerRecord, p: Procs = procs): boolean {
 	if (!p.alive(rec.pid)) return false;
-	const id = rec.proc && p.identity?.(rec.pid);
+	if (!rec.proc) {
+		// `startedAt` is written after the spawn, so the real worker started before it: a process
+		// that started well after it reused the pid. An unreadable start keeps the pid trusted.
+		const began = Date.parse(p.identity?.(rec.pid) ?? "");
+		return !(
+			Number.isFinite(began) && began - Date.parse(rec.startedAt) > 60_000
+		);
+	}
+	const id = p.identity?.(rec.pid);
 	return !id || sameStart(id, rec.proc);
 }
 
