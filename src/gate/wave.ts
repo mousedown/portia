@@ -1,5 +1,9 @@
 import { relative } from "node:path";
+import { integrationBranch } from "../core/branches";
+import { must } from "../core/exec";
+import { PortiaProblem } from "../core/exit";
 import { appendRow, readRows } from "../core/runlog";
+import { LAND_LOCK } from "../land/integration";
 import { landedScenarios, spineSpecs } from "../plan/owned";
 import { repoPath } from "../plan/paths";
 import {
@@ -39,19 +43,79 @@ function provenSpecs(ctx: IntegrationCtx): string {
 }
 
 /**
- * The profile's `waveGate` steps, in the epic gate's order, once, on the integration tip after `wave` has landed. A
- * pass is recorded by wave and tip, and the same tip is never gated twice for one wave.
- * Steps get `PORTIA_WAVE`, so a step shared with the epic gate can tell the two apart.
+ * Brings the integration branch up to main, as the epic PR will merge into it, and pushes
+ * it when main had moved. Returns why it could not, when main conflicts with it; any other
+ * failed merge is thrown with git's own error.
  */
-export function runWaveGate(
+async function upToBase(ctx: IntegrationCtx): Promise<string | undefined> {
+	const { exec, integration: wt } = ctx;
+	const branch = integrationBranch(ctx.profile, ctx.plan.key);
+	const head = await resetToTip(ctx);
+	const merged = await exec("git", ["merge", "--no-edit", "origin/main"], {
+		cwd: wt,
+	});
+	if (merged.code !== 0) {
+		const files = await exec(
+			"git",
+			["diff", "--name-only", "--diff-filter=U"],
+			{ cwd: wt },
+		);
+		await exec("git", ["merge", "--abort"], { cwd: wt });
+		const where = files.stdout.trim().split("\n").filter(Boolean).join(", ");
+		if (!where)
+			throw new PortiaProblem(
+				`git merge --no-edit origin/main failed (${merged.code}): ${merged.stderr.trim().slice(-500)}`,
+			);
+		return `main conflicts with ${branch} in ${where}: bring main into it by hand, push, then gate the wave again`;
+	}
+	const now = (
+		await must(exec, "git", ["rev-parse", "HEAD"], { cwd: wt })
+	).trim();
+	if (now !== head)
+		await must(exec, "git", ["push", "origin", `HEAD:${branch}`], { cwd: wt });
+	return undefined;
+}
+
+/**
+ * The profile's `waveGate` steps, in the epic gate's order, once, on the integration tip after
+ * `wave` has landed and the branch has been brought up to main, so a change that breaks against
+ * main fails here rather than at the epic gate. A pass is recorded by wave and tip, and the
+ * same tip is never gated twice for one wave. Steps get `PORTIA_WAVE`, so a step shared with
+ * the epic gate can tell the two apart.
+ */
+export async function runWaveGate(
 	ctx: IntegrationCtx,
 	wave: number,
 ): Promise<WaveReport> {
 	const p = ctx.profile;
 	const names = p.waveGate?.steps ?? [];
 	const steps = p.gates.epic.filter((s) => names.includes(s.name));
+	// Under land.lock, as a landing moves the branch, then the heavy lock, as a gate reads the
+	// integration worktree this resets. Land takes them in the same order, so neither waits on
+	// the other while holding the lock it needs.
+	const conflict = await withLock(
+		ctx.dir,
+		() => withLock(ctx.dir, () => upToBase(ctx)),
+		{ name: LAND_LOCK },
+	);
 	return withLock(ctx.dir, async () => {
 		const tip = await resetToTip(ctx);
+		const record = (out: EpicReport["steps"]): WaveReport => {
+			const ok = out.every((s) => s.ok);
+			appendRow(ctx.dir, {
+				child: ctx.plan.key,
+				attempt: 0,
+				stage: "wave-gate",
+				status: ok ? "pass" : "fail",
+				data: {
+					wave,
+					tip,
+					steps: out.map((s) => ({ name: s.name, ok: s.ok })),
+				},
+			});
+			return { ok, wave, tip, steps: out };
+		};
+		if (conflict) return record([{ name: "base", ok: false, tail: conflict }]);
 		const passed = readRows(ctx.dir).rows.some(
 			(r) =>
 				r.stage === "wave-gate" &&
@@ -79,18 +143,6 @@ export function runWaveGate(
 						: undefined,
 			),
 		);
-		const ok = out.every((s) => s.ok);
-		appendRow(ctx.dir, {
-			child: ctx.plan.key,
-			attempt: 0,
-			stage: "wave-gate",
-			status: ok ? "pass" : "fail",
-			data: {
-				wave,
-				tip,
-				steps: out.map((s) => ({ name: s.name, ok: s.ok })),
-			},
-		});
-		return { ok, wave, tip, steps: out };
+		return record(out);
 	});
 }

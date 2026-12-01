@@ -122,12 +122,32 @@ export default {
 	// child landed earlier in this run made pass, as a copy of the {owned} step named
 	// "regression-guard", so no child breaks a sibling's scenario. false runs only the child's own.
 	regressionGuard: true,
-	// optional: absent, a wave starts as soon as the earlier waves land. Set, these gates.epic
-	// steps run once on the integration tip after each wave lands (`portia gate wave`), and
-	// the next wave waits for them to pass, so a whole-suite failure no child's slice ran
-	// shows up a wave later rather than at the epic gate. {acceptance} becomes the specs
-	// whose every scenario has landed, and the steps get PORTIA_WAVE, the wave's number.
+	// default every gates.epic step: these steps run once after each wave but the last, on the
+	// integration tip brought up to main (`portia gate wave`), and the next wave waits for
+	// them to pass, so a whole-suite failure or a conflict with main no child's slice ran
+	// shows up at the wave that caused it rather than at the epic gate. {acceptance} becomes
+	// the specs whose every scenario has landed, and the steps get PORTIA_WAVE, the wave's
+	// number. { steps: [] } turns the wave gate off; `portia check` then says so.
 	waveGate: { steps: ["unit", "worker"] },
+	// default { afterMinutes: 30, jobMinutes: 60 }: drive counts a run stalled when a child is
+	// ready and nothing was dispatched, landed or gated for afterMinutes, or one background
+	// land, wait or gate job has been busy for jobMinutes.
+	stall: { afterMinutes: 30, jobMinutes: 60 },
+	// optional: absent, a question waits on you however long it takes. Set, a question still
+	// unanswered after defaultAfterMinutes takes the worker's recommended answer.
+	questions: { defaultAfterMinutes: 120 },
+	// default { file: false, reviewMisses: false }: file, `portia insights --file` files a
+	// finished run's causes costing more than fileAbove as issues (off, it prints them);
+	// reviewMisses, a kind of defect the child review missed on two or more epics becomes a
+	// named check in this repository's review brief.
+	insights: {
+		file: false,
+		fileAbove: { tokens: 1_000_000, minutes: 60 },
+		reviewMisses: false,
+	},
+	// optional: an epic with fewer children than this is small enough to run without Portia;
+	// `portia plan` says so and stops unless forced.
+	minChildren: 3,
 	// default []: lines for the "Environment" section at the end of every worker brief.
 	briefNotes: [
 		"Load `.env.portia` before running any test suite by hand.",
@@ -296,6 +316,11 @@ export default {
 		// ],
 		// default 60: minutes an account rests after a limit message that names no reset time.
 		limitCooldownMin: 60,
+		// default 30: seconds one probe command (git log, git status, ps) may take before it
+		// is killed and counts as no progress seen.
+		probeTimeoutSec: 30,
+		// default 240: minutes one `portia worker wait` waits in all before it returns a stall.
+		waitMin: 240,
 	},
 	// default { remindMin: 30 }: when a child parks on a question for you, Portia tells you
 	// at once with a desktop notification (osascript on macOS, notify-send on Linux), and
