@@ -15,6 +15,7 @@ import {
 	readWorker,
 	running,
 	startWorker,
+	verified,
 	workerPaths,
 } from "../../worker/detached";
 import { cliContext, loadForCli } from "../context";
@@ -95,6 +96,10 @@ export const workerCommand: Command = async (args, io) => {
 		}
 		// An older attempt's worker must be gone before another shares its worktree.
 		if (last && !current && running(last)) {
+			if (!verified(last))
+				throw new PortiaProblem(
+					`${key} attempt ${last.attempt} runs as pid ${last.pid}, which cannot be confirmed as the old worker; stop it by hand before starting attempt ${dispatched.attempt}`,
+				);
 			await currentProcs().stop(last.pid);
 			if (running(last))
 				throw new PortiaProblem(

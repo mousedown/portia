@@ -468,21 +468,19 @@ describe("probe and collect", () => {
 		expect(rec.proc).toBe("Sat Nov 14 05:46:37 2026");
 	});
 
-	it("a record without an identity is not trusted to a live pid once its log is quiet", async () => {
+	it("a record without an identity is never recorded as stalled while its pid runs, however quiet its log", async () => {
 		const s = started();
 		const procs: Procs = { ...s.procs, identity: () => undefined };
 		const ctx = (now: number) => ({ ...at(s, now), procs });
 		expect(await probe(s.rec, ctx(T0 + 5 * MIN))).toEqual({ state: "alive" });
-		expect(await probe(s.rec, ctx(T0 + 46 * MIN))).toMatchObject({
-			state: "stalled",
-		});
+		expect(await probe(s.rec, ctx(T0 + 46 * MIN))).toEqual({ state: "alive" });
 	});
 
-	it("a stalled record without an identity is collected without signalling its pid", async () => {
+	it("a quiet record without an identity is collected without signalling its pid", async () => {
 		const s = started();
 		const procs: Procs = { ...s.procs, identity: () => undefined };
 		const c = await collect(s.rec, { ...at(s, T0 + 46 * MIN), procs });
-		expect(c?.probe.state).toBe("stalled");
+		expect(c).toBeUndefined();
 		expect(s.stopped).toEqual([]);
 	});
 

@@ -517,6 +517,12 @@ export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
 	const quiet =
 		now - (await lastProgress(rec, ctx.exec, p, now, window, verified(rec, p)));
 	if (quiet < window) return { state: "alive" };
+	// A pid that cannot be told from the worker is never recorded as a stall: it stays alive until
+	// it exits, when the branch above settles it.
+	if (!verified(rec, p))
+		return finalText(rec) !== undefined
+			? { state: "finished" }
+			: { state: "alive" };
 	return finalText(rec) !== undefined
 		? { state: "finished" }
 		: {

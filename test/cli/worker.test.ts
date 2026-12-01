@@ -8,7 +8,12 @@ import { must, spawnExec, useSpawner } from "../../src/core/exec";
 import { runDir } from "../../src/core/rundir";
 import { readRows } from "../../src/core/runlog";
 import { useProbes } from "../../src/env/slots";
-import { readWorker, realProcs } from "../../src/worker/detached";
+import {
+	readRecord,
+	readWorker,
+	realProcs,
+	workerPaths,
+} from "../../src/worker/detached";
 import { FakeTracker } from "../support/fake-tracker";
 
 /**
@@ -443,6 +448,23 @@ it("starting a newer attempt stops the older attempt's worker first", async () =
 	expect(second).not.toBe(first);
 	expect(realProcs.alive(first)).toBe(false);
 	expect(realProcs.alive(second)).toBe(true);
+});
+
+it("starting a newer attempt refuses, and signals nothing, when the older pid cannot be confirmed as its worker", async () => {
+	detached();
+	const first = await start("hang");
+	const rec = readRecord(runDir(PARENT), SPINE);
+	expect(rec?.proc).toBeTruthy();
+	writeFileSync(
+		workerPaths(runDir(PARENT), SPINE, 0).record,
+		JSON.stringify({ ...rec, proc: undefined }),
+	);
+	const d = await json("dispatch", SPINE, "--parent", PARENT);
+	expect(d.code).toBe(0);
+	const r = await portia("worker", "start", SPINE, "--parent", PARENT);
+	expect(r.code).not.toBe(0);
+	expect(r.err).toContain("cannot be confirmed as the old worker");
+	expect(realProcs.alive(first)).toBe(true);
 });
 
 it("worker start refuses to restart an attempt whose worker finished but was not collected", async () => {
