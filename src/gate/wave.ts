@@ -1,6 +1,7 @@
 import { relative } from "node:path";
 import { integrationBranch } from "../core/branches";
 import { must } from "../core/exec";
+import { PortiaProblem } from "../core/exit";
 import { appendRow, readRows } from "../core/runlog";
 import { LAND_LOCK } from "../land/integration";
 import { landedScenarios, spineSpecs } from "../plan/owned";
@@ -43,7 +44,8 @@ function provenSpecs(ctx: IntegrationCtx): string {
 
 /**
  * Brings the integration branch up to main, as the epic PR will merge into it, and pushes
- * it when main had moved. Returns why it could not, when main conflicts with it.
+ * it when main had moved. Returns why it could not, when main conflicts with it; any other
+ * failed merge is thrown with git's own error.
  */
 async function upToBase(ctx: IntegrationCtx): Promise<string | undefined> {
 	const { exec, integration: wt } = ctx;
@@ -60,6 +62,10 @@ async function upToBase(ctx: IntegrationCtx): Promise<string | undefined> {
 		);
 		await exec("git", ["merge", "--abort"], { cwd: wt });
 		const where = files.stdout.trim().split("\n").filter(Boolean).join(", ");
+		if (!where)
+			throw new PortiaProblem(
+				`git merge --no-edit origin/main failed (${merged.code}): ${merged.stderr.trim().slice(-500)}`,
+			);
 		return `main conflicts with ${branch}${where ? ` in ${where}` : ""}: bring main into it by hand, push, then gate the wave again`;
 	}
 	const now = (
@@ -84,10 +90,14 @@ export async function runWaveGate(
 	const p = ctx.profile;
 	const names = p.waveGate?.steps ?? [];
 	const steps = p.gates.epic.filter((s) => names.includes(s.name));
-	// Under land.lock, as a landing moves the branch; never while holding the heavy lock.
-	const conflict = await withLock(ctx.dir, () => upToBase(ctx), {
-		name: LAND_LOCK,
-	});
+	// Under land.lock, as a landing moves the branch, then the heavy lock, as a gate reads the
+	// integration worktree this resets. Land takes them in the same order, so neither waits on
+	// the other while holding the lock it needs.
+	const conflict = await withLock(
+		ctx.dir,
+		() => withLock(ctx.dir, () => upToBase(ctx)),
+		{ name: LAND_LOCK },
+	);
 	return withLock(ctx.dir, async () => {
 		const tip = await resetToTip(ctx);
 		const record = (out: EpicReport["steps"]): WaveReport => {

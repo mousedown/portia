@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { testProfile } from "../../src/core/config";
 import { appendRow, readRows } from "../../src/core/runlog";
+import { withLock } from "../../src/gate/lock";
 import { runWaveGate } from "../../src/gate/wave";
 import { fakeExec } from "../helpers/fake-exec";
 import { child, parent, spine } from "../helpers/plan";
@@ -21,8 +22,11 @@ const profile = {
 	waveGate: { steps: ["unit"] },
 };
 
-/** `merge` is what `git merge origin/main` does: "clean" moves the tip, "conflict" fails. */
-function setup(merge: "clean" | "up-to-date" | "conflict") {
+/**
+ * `merge` is what `git merge origin/main` does: "clean" moves the tip, "conflict" fails with
+ * unmerged files, "error" fails with none.
+ */
+function setup(merge: "clean" | "up-to-date" | "conflict" | "error") {
 	const dir = join(mkdtempSync(join(tmpdir(), "portia-wave-base-")), "run");
 	mkdirSync(dir);
 	appendRow(dir, {
@@ -40,10 +44,15 @@ function setup(merge: "clean" | "up-to-date" | "conflict") {
 		if (c.args[0] === "reset") tip = origin;
 		if (c.args[0] === "merge" && c.args[1] === "--no-edit") {
 			if (merge === "conflict") return { code: 1, stderr: "CONFLICT" };
+			if (merge === "error")
+				return {
+					code: 128,
+					stderr: "merge: origin/main - not something we can merge",
+				};
 			if (merge === "clean") tip = "bbb222";
 		}
 		if (c.args[0] === "diff" && c.args.includes("--diff-filter=U"))
-			return { stdout: "src/a.ts\n" };
+			return { stdout: merge === "conflict" ? "src/a.ts\n" : "" };
 		if (c.args[0] === "push") origin = tip;
 		return undefined;
 	});
@@ -102,4 +111,38 @@ it("a conflict with main fails the wave gate at its base step, and nothing else 
 		status: "fail",
 		data: { wave: 0, steps: [{ name: "base", ok: false }] },
 	});
+});
+
+it("a merge that fails without a conflict throws git's error rather than reporting a conflict", async () => {
+	const s = setup("error");
+	await expect(runWaveGate(s.ctx, 0)).rejects.toThrow(
+		"not something we can merge",
+	);
+	const lines = s.calls.map(s.line);
+	expect(lines.some((l) => l.startsWith("sh "))).toBe(false);
+	expect(readRows(s.dir).rows.some((r) => r.stage === "wave-gate")).toBe(false);
+});
+
+it("does not touch the integration worktree while a gate holds the heavy lock", async () => {
+	const s = setup("clean");
+	let release = () => {};
+	const gate = new Promise<void>((r) => {
+		release = r;
+	});
+	let started = () => {};
+	const holding = new Promise<void>((r) => {
+		started = r;
+	});
+	const other = withLock(s.dir, async () => {
+		started();
+		await gate;
+	});
+	await holding;
+	const wave = runWaveGate(s.ctx, 0);
+	await new Promise((r) => setTimeout(r, 600));
+	expect(s.calls.map(s.line).some((l) => l.startsWith("git "))).toBe(false);
+	release();
+	await other;
+	expect((await wave).ok).toBe(true);
+	expect(s.calls.map(s.line)).toContain("git merge --no-edit origin/main");
 });
