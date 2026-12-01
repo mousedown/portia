@@ -66,7 +66,7 @@ async function upToBase(ctx: IntegrationCtx): Promise<string | undefined> {
 			throw new PortiaProblem(
 				`git merge --no-edit origin/main failed (${merged.code}): ${merged.stderr.trim().slice(-500)}`,
 			);
-		return `main conflicts with ${branch}${where ? ` in ${where}` : ""}: bring main into it by hand, push, then gate the wave again`;
+		return `main conflicts with ${branch} in ${where}: bring main into it by hand, push, then gate the wave again`;
 	}
 	const now = (
 		await must(exec, "git", ["rev-parse", "HEAD"], { cwd: wt })
