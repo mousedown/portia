@@ -254,4 +254,55 @@ export class GitHubTracker implements Tracker {
 			`issue_id=${id}`,
 		]);
 	}
+
+	/** Needs `keys: number`: a title key cannot be given to an issue before it has a number. */
+	async createIssue(o: {
+		summary: string;
+		description: string;
+		labels?: string[];
+	}): Promise<string> {
+		if (this.keys === "title")
+			throw new PortiaProblem(
+				"issues cannot be filed where keys are read from titles",
+			);
+		if (isDryRun()) return `${this.prefix}-0`;
+		const made = JSON.parse(
+			await must(
+				this.exec,
+				"gh",
+				["api", `repos/${this.repo}/issues`, "-X", "POST", "--input", "-"],
+				{
+					input: JSON.stringify({
+						title: o.summary,
+						body: o.description,
+						labels: o.labels ?? [],
+					}),
+				},
+			),
+		) as GhIssue;
+		return `${this.prefix}-${made.number}`;
+	}
+
+	async searchIssues(o: {
+		labels?: string[];
+		open?: boolean;
+	}): Promise<TrackerIssue[]> {
+		if (this.keys === "title")
+			throw new PortiaProblem(
+				"issues cannot be searched where keys are read from titles",
+			);
+		const query = new URLSearchParams({
+			state: o.open === false ? "all" : "open",
+			per_page: "100",
+		});
+		if (o.labels?.length) query.set("labels", o.labels.join(","));
+		const found = await this.list<GhIssue>(
+			`repos/${this.repo}/issues?${query}`,
+		);
+		return Promise.all(
+			found
+				.filter((i) => !i.pull_request)
+				.map((i) => this.build(i.number, i, { blockers: false })),
+		);
+	}
 }

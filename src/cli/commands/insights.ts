@@ -1,11 +1,12 @@
 import { EXIT, PortiaProblem } from "../../core/exit";
 import { listRuns } from "../../core/runs";
+import { fileFilings, planFilings } from "../../insights/file";
 import { insights, renderInsights } from "../../insights/report";
 import { cliContext } from "../context";
 import type { Command } from "../main";
 
 const USAGE =
-	"usage: portia insights [KEY...] [--since <date>] [--json] [--detailed]";
+	"usage: portia insights [KEY...] [--since <date>] [--json] [--detailed] [--file]";
 
 /** Rework and failure across runs; a run counts when its first row is at or after --since. */
 export const insightsCommand: Command = async (args, io) => {
@@ -16,7 +17,7 @@ export const insightsCommand: Command = async (args, io) => {
 		if (a === "--since") {
 			since = Date.parse(args[++i] ?? "");
 			if (Number.isNaN(since)) throw new PortiaProblem(USAGE);
-		} else if (a === "--json" || a === "--detailed") continue;
+		} else if (a === "--json" || a === "--detailed" || a === "--file") continue;
 		else if (a.startsWith("--")) throw new PortiaProblem(USAGE);
 		else keys.push(a);
 	}
@@ -27,9 +28,31 @@ export const insightsCommand: Command = async (args, io) => {
 	);
 	for (const r of runs) for (const w of r.warnings) io.err(w);
 	// A run log can be read anywhere; without a profile the default test globs classify a ripple.
-	const globs = await cliContext()
-		.then((c) => c.profile.ripple)
-		.catch(() => undefined);
+	const ctx = await cliContext().catch(() => undefined);
+	const globs = ctx?.profile.ripple;
+	if (args.includes("--file")) {
+		if (!keys.length) throw new PortiaProblem(USAGE);
+		if (!ctx) throw new PortiaProblem("--file needs a profile");
+		const { file, fileAbove } = ctx.profile.insights;
+		const filings = planFilings(runs, fileAbove ?? {}, globs);
+		if (!file) {
+			io.out(
+				filings.length
+					? filings
+							.map((f) => `would file: ${f.summary}\n${f.description}`)
+							.join("\n\n")
+					: "would file: nothing",
+			);
+			return EXIT.OK;
+		}
+		const done = await fileFilings(ctx.tracker, filings);
+		io.out(
+			done.length
+				? done.map((d) => `${d.action} ${d.key}: ${d.cause}`).join("\n")
+				: "nothing over the filing threshold",
+		);
+		return EXIT.OK;
+	}
 	const report = insights(runs, args.includes("--detailed"), globs);
 	io.out(
 		args.includes("--json") ? JSON.stringify(report) : renderInsights(report),
