@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Profile } from "../../core/config";
-import { isDryRun, realExec } from "../../core/exec";
+import { type Exec, isDryRun, realExec } from "../../core/exec";
 import { EXIT, PortiaProblem } from "../../core/exit";
 import { runMetrics } from "../../core/metrics";
 import { appendRow, nextAttempt, readRows } from "../../core/runlog";
@@ -77,10 +77,13 @@ export async function landCtx(parent: string): Promise<LandCtx> {
 		files,
 		lockOpts: { pollMs: 200 },
 		gateInputs: (k, landed) => landGateInputs(profile, gateFor(k, landed)),
-		gate: async (k, onto, landed) => {
+		gate: async (k, onto, landed, signal) => {
 			const env = readEnv(dir, k);
+			const exec: Exec = signal
+				? (cmd, args, o) => realExec(cmd, args, { ...o, signal })
+				: realExec;
 			const touched = await touchedFiles(
-				realExec,
+				exec,
 				profile,
 				env.worktree,
 				plan.key,
@@ -88,13 +91,13 @@ export async function landCtx(parent: string): Promise<LandCtx> {
 			);
 			const { child, owned, lane, regressionGuard } = gateFor(k, landed);
 			return runGate("exit", {
-				exec: realExec,
+				exec,
 				profile,
 				dir,
 				env,
 				parent: plan.key,
 				touched,
-				designCheck: designGate(child, { exec: realExec, profile, dir, env }),
+				designCheck: designGate(child, { exec, profile, dir, env }),
 				...owned,
 				regressionGuard,
 				lane,

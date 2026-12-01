@@ -571,6 +571,7 @@ async function exitGate(
 	cwd: string,
 	onto: string,
 	landed: ReadonlySet<string>,
+	signal?: AbortSignal,
 ): Promise<GateReport> {
 	const inputs = ctx.gateInputs?.(key, landed);
 	const clean =
@@ -587,7 +588,7 @@ async function exitGate(
 		return { kind: "exit", ok: true, steps: [] };
 	}
 	// Pinned to `onto`: a sibling's fetch may move origin/<base> while this gate runs.
-	const report = await ctx.gate(key, onto, landed);
+	const report = await ctx.gate(key, onto, landed, signal);
 	if (report.ok && id && !isDryRun())
 		writeFileAtomic(
 			passedFile(ctx.dir, key),
@@ -830,7 +831,7 @@ async function landAlone(
 	): Promise<LandOutcome | Regate> => {
 		let report: GateReport;
 		try {
-			report = await exitGate(killable, key, cwd, onto, landed);
+			report = await exitGate(killable, key, cwd, onto, landed, signal);
 		} catch (e) {
 			if (signal?.aborted) return cancelled(key);
 			throw e;
@@ -946,6 +947,7 @@ async function landAlone(
 				status: "failed",
 				reason: `secret scan refused to push ${branch} at ${sha}:\n${secrets.tail}`,
 			};
+		if (signal?.aborted) return cancelled(key);
 		if (direct) return landDirect(onto, landed, sha);
 		await must(
 			exec,
@@ -1000,7 +1002,13 @@ async function landAlone(
 		const cancel = () => ci.abort();
 		signal?.addEventListener("abort", cancel, { once: true });
 		if (signal?.aborted) ci.abort();
-		const checking = waitForChecks(ctx, pr, cwd, { branch, sha }, ci.signal);
+		const checking = waitForChecks(
+			killable,
+			pr,
+			cwd,
+			{ branch, sha },
+			ci.signal,
+		);
 		// Only so a rejection is never unhandled; it is awaited below.
 		checking.catch(() => {});
 		const stopCi = <T>(out: T): T => {
@@ -1009,7 +1017,7 @@ async function landAlone(
 		};
 		let report: GateReport;
 		try {
-			report = await exitGate(killable, key, cwd, onto, landed);
+			report = await exitGate(killable, key, cwd, onto, landed, signal);
 		} catch (e) {
 			ci.abort();
 			if (signal?.aborted) return cancelled(key);

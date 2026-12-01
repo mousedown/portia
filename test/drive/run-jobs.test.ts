@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { testProfile } from "../../src/core/config";
 import { appendRow } from "../../src/core/runlog";
 import type { RunRow } from "../../src/core/types";
+import { withLock } from "../../src/gate/lock";
+import { LAND_LOCK } from "../../src/land/integration";
 import { child, parent, spine } from "../helpers/plan";
 
 const plan = parent([spine(), child("ACME-2")]);
@@ -115,3 +117,39 @@ it("stops naming the land that is still overdue after the yield, and a cancelled
 	expect(JSON.stringify(r.stop)).toContain("ACME-2");
 	expect(r.steps.some((s) => s.step === "land" && s.ok)).toBe(false);
 });
+
+it("does not return while a cancelled land still holds land.lock for a push or merge", async () => {
+	let releasedAt = 0;
+	let release!: () => void;
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let locked!: () => void;
+	const taken = new Promise<void>((r) => {
+		locked = r;
+	});
+	// A merge in flight: it holds land.lock and ignores the abort until it is through.
+	const merging = withLock(
+		h.dir,
+		async () => {
+			locked();
+			await held;
+			releasedAt = Date.now();
+		},
+		{ name: LAND_LOCK },
+	);
+	await taken;
+	h.land = async (s) => {
+		await new Promise<void>((r) =>
+			s?.addEventListener("abort", () => setTimeout(r, 12_000)),
+		);
+		release();
+		return { status: "failed", reason: "the land was cancelled" };
+	};
+	const r = await drive("ACME-0");
+	const returnedAt = Date.now();
+	await merging;
+	expect(releasedAt).toBeGreaterThan(0);
+	expect(returnedAt).toBeGreaterThanOrEqual(releasedAt);
+	expect(JSON.stringify(r.stop)).toContain("cancelled the land of ACME-2");
+}, 40_000);

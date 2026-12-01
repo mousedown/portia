@@ -27,7 +27,8 @@ import {
 	scheduleOf,
 } from "../core/state";
 import type { ChildState, ParentPlan, RunRow } from "../core/types";
-import { readEpic } from "../land/integration";
+import { withLock } from "../gate/lock";
+import { LAND_LOCK, readEpic } from "../land/integration";
 import type { Coupling } from "../plan/coupling";
 import type { ResumeAction } from "../resume/resume";
 import {
@@ -482,7 +483,13 @@ export async function drive(parent: string): Promise<DriveResult> {
 							// Past the limit: cancel it, and give it a moment to write its outcome.
 							cancelled.push(child);
 							b.abort.abort();
-							await Promise.race([b.done, sleep(CANCEL_GRACE_MS)]);
+							const grace = sleep(CANCEL_GRACE_MS).then(() => "grace" as const);
+							if ((await Promise.race([b.done, grace])) !== "grace") return;
+							// Still running: it may be mid push or merge, which hold land.lock.
+							await withLock(dir, async () => {}, {
+								name: LAND_LOCK,
+								pollMs: 200,
+							});
 						} finally {
 							clearTimeout(timer);
 						}

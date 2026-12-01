@@ -32,6 +32,7 @@ export interface LandCtx {
 		key: string,
 		onto?: string,
 		landed?: ReadonlySet<string>,
+		signal?: AbortSignal,
 	) => Promise<GateReport>;
 	/** The checkout's files, so a republished ledger keeps each child's lane. */
 	files?: string[];
