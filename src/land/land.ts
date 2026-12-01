@@ -715,6 +715,10 @@ async function landAlone(
 	signal?: AbortSignal,
 ): Promise<LandOutcome> {
 	const { exec, plan, dir } = ctx;
+	// The pre-merge work (exit gate, child review) dies with the abort; a push or merge never does.
+	const killable: LandCtx = signal
+		? { ...ctx, exec: (cmd, args, o) => exec(cmd, args, { ...o, signal }) }
+		: ctx;
 	const c = plan.children.find((x) => x.key === key) as ChildPlan;
 	const base = integrationBranch(ctx.profile, plan.key);
 	const branch = childBranch(ctx.profile, key);
@@ -800,7 +804,7 @@ async function landAlone(
 			return undefined;
 		}
 		const verdict = await reviewChild({
-			exec,
+			exec: killable.exec,
 			profile: ctx.profile,
 			spec,
 			dir,
@@ -824,14 +828,26 @@ async function landAlone(
 		landed: ReadonlySet<string>,
 		sha: string,
 	): Promise<LandOutcome | Regate> => {
-		const report = await exitGate(ctx, key, cwd, onto, landed);
-		if (!report.ok) return gateFailed(report);
+		let report: GateReport;
+		try {
+			report = await exitGate(killable, key, cwd, onto, landed);
+		} catch (e) {
+			if (signal?.aborted) return cancelled(key);
+			throw e;
+		}
 		if (signal?.aborted) return cancelled(key);
+		if (!report.ok) return gateFailed(report);
 		if ((await revParse(ctx, "HEAD", cwd)) !== sha)
 			return { regate: `${key}'s worktree moved while its gate ran` };
-		const blocked = await review(onto, sha);
-		if (blocked) return blocked;
+		let blocked: LandOutcome | undefined;
+		try {
+			blocked = await review(onto, sha);
+		} catch (e) {
+			if (signal?.aborted) return cancelled(key);
+			throw e;
+		}
 		if (signal?.aborted) return cancelled(key);
+		if (blocked) return blocked;
 		if (isDryRun()) {
 			console.error(
 				`[dry-run] would push ${key} onto ${base}, transition and record landed`,
@@ -868,6 +884,7 @@ async function landAlone(
 						{ cwd },
 					)
 				).trim();
+				if (signal?.aborted) return cancelled(key);
 				const pushed = await exec(
 					"git",
 					["push", "origin", `${commit}:refs/heads/${base}`],
@@ -992,13 +1009,14 @@ async function landAlone(
 		};
 		let report: GateReport;
 		try {
-			report = await exitGate(ctx, key, cwd, onto, landed);
+			report = await exitGate(killable, key, cwd, onto, landed);
 		} catch (e) {
 			ci.abort();
+			if (signal?.aborted) return cancelled(key);
 			throw e;
 		}
-		if (!report.ok) return stopCi(gateFailed(report));
 		if (signal?.aborted) return stopCi(cancelled(key));
+		if (!report.ok) return stopCi(gateFailed(report));
 		if ((await revParse(ctx, "HEAD", cwd)) !== sha)
 			return stopCi({ regate: `${branch} moved while its gate ran` });
 		// Siblings land while this one gates. Without landOnGatedTip that is accepted, as it is
@@ -1015,16 +1033,18 @@ async function landAlone(
 			blocked = await review(onto, sha);
 		} catch (e) {
 			ci.abort();
+			if (signal?.aborted) return cancelled(key);
 			throw e;
 		}
+		if (signal?.aborted) return stopCi(cancelled(key));
 		if (blocked) {
 			ci.abort();
 			return blocked;
 		}
 		const checks = await checking;
 		signal?.removeEventListener("abort", cancel);
-		if (checks) return checks;
 		if (signal?.aborted) return cancelled(key);
+		if (checks) return checks;
 		if (isDryRun()) {
 			console.error(
 				`[dry-run] would merge PR #${pr}, transition and record landed`,
@@ -1038,6 +1058,7 @@ async function landAlone(
 				if (signal?.aborted) return cancelled(key);
 				const moved = await checkPinned(ctx, cwd, base, branch, pushed);
 				if (moved) return moved;
+				if (signal?.aborted) return cancelled(key);
 				const merged = await exec(
 					"gh",
 					["pr", "merge", String(pr), "--squash", "--match-head-commit", sha],
