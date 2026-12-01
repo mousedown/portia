@@ -49,11 +49,12 @@ it("a timed command does not outlive Portia when Portia is stopped", async () =>
 	writeFileSync(
 		script,
 		`import { spawnExec } from ${JSON.stringify(resolve("src/core/exec.ts"))};
-await spawnExec("sh", ["-c", "echo $$ > ${pidFile}; sleep 30"], { timeoutMs: 60_000 });`,
+await spawnExec("sh", ["-c", "sleep 30 & echo $$ > ${pidFile}; wait"], { timeoutMs: 60_000 });`,
 	);
 	const portia = spawn("bun", [script], { stdio: "ignore" });
 	// Stop it the moment the command is up: a stop in the instant after the spawn is the one
-	// that once found no listener, and left the group running.
+	// that once found no listener, and left the group running. The file is written once the
+	// sleep is in the group, so the stop cannot land while it is still forking.
 	const up = () => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim();
 	for (let i = 0; i < 5000 && !up(); i++)
 		await new Promise((r) => setTimeout(r, 1));
