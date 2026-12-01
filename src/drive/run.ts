@@ -404,10 +404,19 @@ export async function drive(parent: string): Promise<DriveResult> {
 		// Wake at least this often, so resume runs again and lands what is ready even when
 		// one job never finishes.
 		const SETTLE_TICK_MS = 60_000;
+		// Sooner than the tick when a job reaches the profile's limit before it.
+		const nextWake = () => {
+			const limit = profile.stall.jobMinutes * 60_000;
+			const now = Date.now();
+			let wake = SETTLE_TICK_MS;
+			for (const b of busy.values())
+				wake = Math.min(wake, Math.max(0, b.since + limit - now));
+			return Math.max(wake, 1);
+		};
 		const settle = async () => {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const tick = new Promise<void>((r) => {
-				timer = setTimeout(r, SETTLE_TICK_MS);
+				timer = setTimeout(r, nextWake());
 			});
 			try {
 				await Promise.race([...[...busy.values()].map((b) => b.done), tick]);
@@ -445,8 +454,22 @@ export async function drive(parent: string): Promise<DriveResult> {
 		let epicRan = false;
 		// Never return with a land half done; a worker wait is safe to leave, its worker goes on.
 		const finish = async (stop: Stop) => {
+			// A land past the profile's limit never ends: leave it rather than hang on it.
+			const limit = profile.stall.jobMinutes * 60_000;
 			await Promise.all(
-				[...busy.values()].filter((b) => b.kind === "land").map((b) => b.done),
+				[...busy.values()]
+					.filter((b) => b.kind === "land")
+					.map(async (b) => {
+						let timer: ReturnType<typeof setTimeout> | undefined;
+						const expiry = new Promise<void>((r) => {
+							timer = setTimeout(r, Math.max(1, b.since + limit - Date.now()));
+						});
+						try {
+							await Promise.race([b.done, expiry]);
+						} finally {
+							clearTimeout(timer);
+						}
+					}),
 			);
 			const final = ended ?? stop;
 			if (landedHere && !epicRan) {
