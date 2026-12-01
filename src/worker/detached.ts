@@ -271,6 +271,10 @@ export const sameStart = (a: string, b: string | undefined): boolean =>
 	a.trim().split(/\s+/).sort().join(" ") ===
 		b.trim().split(/\s+/).sort().join(" ");
 
+/** Whether the record can tell its worker from another process that reused its pid. */
+export const verified = (rec: WorkerRecord, p: Procs = procs): boolean =>
+	!!rec.proc || !p.identity;
+
 export function running(rec: WorkerRecord, p: Procs = procs): boolean {
 	if (!p.alive(rec.pid)) return false;
 	const id = rec.proc && p.identity?.(rec.pid);
@@ -399,12 +403,14 @@ async function lastProgress(
 	p: Procs,
 	now: number,
 	enough: number,
+	/** Whether a busy process under the pid counts; not when the pid may belong to another process. */
+	trustPid = true,
 ): Promise<number> {
 	const times = [
 		Date.parse(rec.startedAt),
 		mtime(rec.log),
 		mtime(rec.log.replace(/\.log$/, ".wait")),
-		cpuProgress(rec, p, now),
+		trustPid ? cpuProgress(rec, p, now) : 0,
 	];
 	if (now - Math.max(...times) < enough) return Math.max(...times);
 	// A removed worktree shows no progress rather than failing the probe.
@@ -499,26 +505,17 @@ export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
 	// The final message is only looked for once the worker has exited or gone quiet.
 	const now = (ctx.now ?? Date.now)();
 	const window = ctx.stallMin * 60_000;
-	// A record without a process identity cannot tell its worker from a process that reused the
-	// pid, so once its log has stopped growing the pid is not trusted.
-	const unverified =
-		!rec.proc &&
-		p.identity !== undefined &&
-		now -
-			Math.max(
-				Date.parse(rec.startedAt),
-				mtime(rec.log),
-				mtime(rec.log.replace(/\.log$/, ".wait")),
-			) >=
-			window;
-	if (unverified || !running(rec, p))
+	if (!running(rec, p))
 		return finalText(rec) !== undefined
 			? { state: "finished" }
 			: {
 					state: "stalled",
 					reason: "the worker exited without writing its result",
 				};
-	const quiet = now - (await lastProgress(rec, ctx.exec, p, now, window));
+	// A record without a process identity cannot tell its worker from a process that reused the
+	// pid, so that process's CPU is not read as the worker's work.
+	const quiet =
+		now - (await lastProgress(rec, ctx.exec, p, now, window, verified(rec, p)));
 	if (quiet < window) return { state: "alive" };
 	return finalText(rec) !== undefined
 		? { state: "finished" }
@@ -583,7 +580,8 @@ export async function collect(
 	const p = ctx.procs ?? procs;
 	const state = seen ?? (await probe(rec, { ...ctx, procs: p }));
 	if (state.state === "alive") return undefined;
-	if (running(rec, p)) await p.stop(rec.pid);
+	// A pid that may belong to another process is never signalled.
+	if (running(rec, p) && verified(rec, p)) await p.stop(rec.pid);
 	const text = state.state === "finished" ? finalText(rec) : undefined;
 	let outcome: ParseOutcome =
 		text === undefined

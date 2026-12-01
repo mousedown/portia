@@ -478,6 +478,14 @@ describe("probe and collect", () => {
 		});
 	});
 
+	it("a stalled record without an identity is collected without signalling its pid", async () => {
+		const s = started();
+		const procs: Procs = { ...s.procs, identity: () => undefined };
+		const c = await collect(s.rec, { ...at(s, T0 + 46 * MIN), procs });
+		expect(c?.probe.state).toBe("stalled");
+		expect(s.stopped).toEqual([]);
+	});
+
 	it("a pid now held by a different process is not the worker: it is dead, and is never signalled", async () => {
 		const s = started();
 		const rec: WorkerRecord = { ...s.rec, proc: "Thu Jan  1 10:00:00 2026" };
