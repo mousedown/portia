@@ -211,7 +211,7 @@ export const landCommand: Command = async (args, io) => {
 		...(await landCtx(parent)),
 		...(mergedIn ? { mergedIn: Number(mergedIn) } : {}),
 	};
-	const out = capRelands(ctx.dir, key, await land(key, ctx));
+	const out = capRelands(ctx.dir, key, await land(key, ctx, io.signal));
 	await afterLand(ctx, key, parent, out);
 	if (out.status === "parked")
 		await notifyPark(

@@ -378,15 +378,21 @@ export async function drive(parent: string): Promise<DriveResult> {
 		// returns ends the drive, once every land under way has finished.
 		const busy = new Map<
 			string,
-			{ kind: "land" | "wait"; done: Promise<void>; since: number }
+			{
+				kind: "land" | "wait";
+				done: Promise<void>;
+				since: number;
+				abort: AbortController;
+			}
 		>();
 		let ended: Stop | undefined;
 		const background = (
 			child: string,
 			kind: "land" | "wait",
-			work: () => Promise<Stop | undefined>,
+			work: (signal: AbortSignal) => Promise<Stop | undefined>,
 		) => {
-			const done = work()
+			const abort = new AbortController();
+			const done = work(abort.signal)
 				.then(
 					(stop) => {
 						if (stop) ended ??= stop;
@@ -399,11 +405,14 @@ export async function drive(parent: string): Promise<DriveResult> {
 					},
 				)
 				.finally(() => busy.delete(child));
-			busy.set(child, { kind, done, since: Date.now() });
+			busy.set(child, { kind, done, since: Date.now(), abort });
 		};
 		// Wake at least this often, so resume runs again and lands what is ready even when
 		// one job never finishes.
 		const SETTLE_TICK_MS = 60_000;
+		// How long a cancelled land gets to write its outcome before drive returns.
+		const CANCEL_GRACE_MS = 10_000;
+		const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 		// Sooner than the tick when a job reaches the profile's limit before it.
 		const nextWake = () => {
 			const limit = profile.stall.jobMinutes * 60_000;
@@ -456,22 +465,35 @@ export async function drive(parent: string): Promise<DriveResult> {
 		const finish = async (stop: Stop) => {
 			// A land past the profile's limit never ends: leave it rather than hang on it.
 			const limit = profile.stall.jobMinutes * 60_000;
+			const cancelled: string[] = [];
 			await Promise.all(
-				[...busy.values()]
-					.filter((b) => b.kind === "land")
-					.map(async (b) => {
+				[...busy]
+					.filter(([, b]) => b.kind === "land")
+					.map(async ([child, b]) => {
 						let timer: ReturnType<typeof setTimeout> | undefined;
-						const expiry = new Promise<void>((r) => {
-							timer = setTimeout(r, Math.max(1, b.since + limit - Date.now()));
+						const expiry = new Promise<"expired">((r) => {
+							timer = setTimeout(
+								() => r("expired"),
+								Math.max(1, b.since + limit - Date.now()),
+							);
 						});
 						try {
-							await Promise.race([b.done, expiry]);
+							if ((await Promise.race([b.done, expiry])) !== "expired") return;
+							// Past the limit: cancel it, and give it a moment to write its outcome.
+							cancelled.push(child);
+							b.abort.abort();
+							await Promise.race([b.done, sleep(CANCEL_GRACE_MS)]);
 						} finally {
 							clearTimeout(timer);
 						}
 					}),
 			);
-			const final = ended ?? stop;
+			let final = ended ?? stop;
+			if (cancelled.length && final.kind === "error")
+				final = {
+					...final,
+					message: `${final.message}; cancelled the land of ${cancelled.join(", ")}`,
+				};
 			if (landedHere && !epicRan) {
 				const g = await call(ledgerCommand, [plan.key]);
 				step(
@@ -546,7 +568,13 @@ export async function drive(parent: string): Promise<DriveResult> {
 					return await finish(move.stop);
 				case "settle": {
 					const late = overdue();
-					if (late) return await finish(late);
+					if (late) {
+						// A job may have finished in the moment it came due: let it settle, and
+						// stop only if the same stop still stands.
+						await sleep(0);
+						if (!ended && overdue()) return await finish(late);
+						break;
+					}
 					await settle();
 					break;
 				}
@@ -616,8 +644,8 @@ export async function drive(parent: string): Promise<DriveResult> {
 					});
 				}
 				case "land":
-					background(move.child, "land", async () => {
-						const l = await call(landCommand, args(move.child));
+					background(move.child, "land", async (signal) => {
+						const l = await call(landCommand, args(move.child), signal);
 						slotsFull = false;
 						if (l.json?.status === "landed") {
 							step(

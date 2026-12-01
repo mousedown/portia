@@ -637,7 +637,11 @@ export const landRunning = (dir: string, key: string): number | undefined =>
 	lockHolder(dir, childLandLock(key));
 
 /** One land per child at a time: a second one refuses at once rather than gating and pushing in the same worktree. */
-export async function land(key: string, ctx: LandCtx): Promise<LandOutcome> {
+export async function land(
+	key: string,
+	ctx: LandCtx,
+	signal?: AbortSignal,
+): Promise<LandOutcome> {
 	if (!ctx.plan.children.some((x) => x.key === key))
 		throw new PortiaProblem(`${key} is not a child of ${ctx.plan.key}`);
 	let entered = false;
@@ -646,7 +650,7 @@ export async function land(key: string, ctx: LandCtx): Promise<LandOutcome> {
 			ctx.dir,
 			() => {
 				entered = true;
-				return landAlone(key, ctx);
+				return landAlone(key, ctx, signal);
 			},
 			{ name: childLandLock(key), timeoutMs: 0, pollMs: 1 },
 		);
@@ -698,7 +702,18 @@ async function directlyLanded(
 		: undefined;
 }
 
-async function landAlone(key: string, ctx: LandCtx): Promise<LandOutcome> {
+/** What a land returns when its caller aborted it before the merge: infra, so it lands again. */
+const cancelled = (key: string): LandOutcome => ({
+	status: "failed",
+	infra: true,
+	reason: `the land of ${key} was cancelled: it ran past stall.jobMinutes`,
+});
+
+async function landAlone(
+	key: string,
+	ctx: LandCtx,
+	signal?: AbortSignal,
+): Promise<LandOutcome> {
 	const { exec, plan, dir } = ctx;
 	const c = plan.children.find((x) => x.key === key) as ChildPlan;
 	const base = integrationBranch(ctx.profile, plan.key);
@@ -962,6 +977,9 @@ async function landAlone(key: string, ctx: LandCtx): Promise<LandOutcome> {
 		// Phase 2, no lock: the exit gate, the child review and the CI wait, all pinned to `sha`.
 		// The gate decides first, then the review, then CI.
 		const ci = new AbortController();
+		const cancel = () => ci.abort();
+		signal?.addEventListener("abort", cancel, { once: true });
+		if (signal?.aborted) ci.abort();
 		const checking = waitForChecks(ctx, pr, cwd, { branch, sha }, ci.signal);
 		// Only so a rejection is never unhandled; it is awaited below.
 		checking.catch(() => {});
@@ -977,6 +995,7 @@ async function landAlone(key: string, ctx: LandCtx): Promise<LandOutcome> {
 			throw e;
 		}
 		if (!report.ok) return stopCi(gateFailed(report));
+		if (signal?.aborted) return stopCi(cancelled(key));
 		if ((await revParse(ctx, "HEAD", cwd)) !== sha)
 			return stopCi({ regate: `${branch} moved while its gate ran` });
 		// Siblings land while this one gates. Without landOnGatedTip that is accepted, as it is
@@ -1000,7 +1019,9 @@ async function landAlone(key: string, ctx: LandCtx): Promise<LandOutcome> {
 			return blocked;
 		}
 		const checks = await checking;
+		signal?.removeEventListener("abort", cancel);
 		if (checks) return checks;
+		if (signal?.aborted) return cancelled(key);
 		if (isDryRun()) {
 			console.error(
 				`[dry-run] would merge PR #${pr}, transition and record landed`,

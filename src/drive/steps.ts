@@ -20,12 +20,17 @@ export interface Called {
  * PortiaProblem is the command's exit 11, as `runCli` maps it; anything else is drive
  * breaking, and propagates so drive stops rather than retrying the step.
  */
-export async function call(cmd: Command, args: string[]): Promise<Called> {
+export async function call(
+	cmd: Command,
+	args: string[],
+	signal?: AbortSignal,
+): Promise<Called> {
 	const out: string[] = [];
 	const err: string[] = [];
 	const io = {
 		out: (s: string) => out.push(s),
 		err: (s: string) => err.push(s),
+		...(signal ? { signal } : {}),
 	};
 	let code: number;
 	try {
