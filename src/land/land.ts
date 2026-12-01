@@ -955,6 +955,7 @@ async function landAlone(
 			["push", "--force-with-lease", "origin", `${sha}:refs/heads/${branch}`],
 			{ cwd },
 		);
+		if (signal?.aborted) return cancelled(key);
 		const open = JSON.parse(
 			(await must(
 				exec,

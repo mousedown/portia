@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -153,3 +153,54 @@ it("does not return while a cancelled land still holds land.lock for a push or m
 	expect(returnedAt).toBeGreaterThanOrEqual(releasedAt);
 	expect(JSON.stringify(r.stop)).toContain("cancelled the land of ACME-2");
 }, 40_000);
+
+it("returns and names a land that still holds land.lock past the bound", async () => {
+	let release!: () => void;
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let locked!: () => void;
+	const taken = new Promise<void>((r) => {
+		locked = r;
+	});
+	const merging = withLock(
+		h.dir,
+		async () => {
+			locked();
+			await held;
+		},
+		{ name: LAND_LOCK },
+	);
+	await taken;
+	// A land that ignores the abort and never ends, while its merge holds the lock.
+	h.land = () => new Promise(() => {});
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+	try {
+		let result: Awaited<ReturnType<typeof drive>> | undefined;
+		const running = drive("ACME-0").then((r) => {
+			result = r;
+		});
+		for (let i = 0; i < 400 && !result; i++) {
+			await vi.advanceTimersByTimeAsync(1_000);
+			await new Promise<void>((r) => setImmediate(r));
+		}
+		await running;
+		expect(JSON.stringify(result?.stop)).toContain(
+			"ACME-2 still holds land.lock mid push or merge",
+		);
+	} finally {
+		vi.useRealTimers();
+		release();
+		await merging;
+	}
+}, 40_000);
+
+it("does not spawn a command whose signal is already aborted", async () => {
+	const { spawnExec } = await import("../../src/core/exec");
+	const ctl = new AbortController();
+	ctl.abort();
+	const file = join(h.dir, "ran");
+	const r = await spawnExec("touch", [file], { signal: ctl.signal });
+	expect(r.code).not.toBe(0);
+	expect(existsSync(file)).toBe(false);
+});

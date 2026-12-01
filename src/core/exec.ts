@@ -73,6 +73,12 @@ function release() {
 
 export const spawnExec: Exec = (cmd, args, opts = {}) =>
 	new Promise((resolve, reject) => {
+		if (opts.signal?.aborted)
+			return resolve({
+				code: 130,
+				stdout: "",
+				stderr: "aborted before it started",
+			});
 		const timed = opts.timeoutMs !== undefined || opts.signal !== undefined;
 		if (timed) hold();
 		// `error` and `close` can both fire, and a spawn that throws fires neither.

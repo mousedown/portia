@@ -413,6 +413,9 @@ export async function drive(parent: string): Promise<DriveResult> {
 		const SETTLE_TICK_MS = 60_000;
 		// How long a cancelled land gets to write its outcome before drive returns.
 		const CANCEL_GRACE_MS = 10_000;
+		// How long drive waits on land.lock for a push or merge it never kills, before it
+		// returns and leaves that land to finish; resume records its outcome.
+		const LAND_LOCK_WAIT_MS = 3 * 60_000;
 		const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 		// Sooner than the tick when a job reaches the profile's limit before it.
 		const nextWake = () => {
@@ -467,6 +470,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 			// A land past the profile's limit never ends: leave it rather than hang on it.
 			const limit = profile.stall.jobMinutes * 60_000;
 			const cancelled: string[] = [];
+			const stillMerging: string[] = [];
 			await Promise.all(
 				[...busy]
 					.filter(([, b]) => b.kind === "land")
@@ -486,10 +490,15 @@ export async function drive(parent: string): Promise<DriveResult> {
 							const grace = sleep(CANCEL_GRACE_MS).then(() => "grace" as const);
 							if ((await Promise.race([b.done, grace])) !== "grace") return;
 							// Still running: it may be mid push or merge, which hold land.lock.
-							await withLock(dir, async () => {}, {
-								name: LAND_LOCK,
-								pollMs: 200,
-							});
+							try {
+								await withLock(dir, async () => {}, {
+									name: LAND_LOCK,
+									pollMs: 200,
+									timeoutMs: LAND_LOCK_WAIT_MS,
+								});
+							} catch {
+								stillMerging.push(child);
+							}
 						} finally {
 							clearTimeout(timer);
 						}
@@ -500,6 +509,11 @@ export async function drive(parent: string): Promise<DriveResult> {
 				final = {
 					...final,
 					message: `${final.message}; cancelled the land of ${cancelled.join(", ")}`,
+				};
+			if (stillMerging.length && final.kind === "error")
+				final = {
+					...final,
+					message: `${final.message}; ${stillMerging.join(", ")} still holds land.lock mid push or merge, left running`,
 				};
 			if (landedHere && !epicRan) {
 				const g = await call(ledgerCommand, [plan.key]);
