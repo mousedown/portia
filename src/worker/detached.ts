@@ -271,9 +271,21 @@ export const sameStart = (a: string, b: string | undefined): boolean =>
 	a.trim().split(/\s+/).sort().join(" ") ===
 		b.trim().split(/\s+/).sort().join(" ");
 
+/** Whether the record can tell its worker from another process that reused its pid. */
+export const verified = (rec: WorkerRecord, p: Procs = procs): boolean =>
+	!!rec.proc || !p.identity;
+
 export function running(rec: WorkerRecord, p: Procs = procs): boolean {
 	if (!p.alive(rec.pid)) return false;
-	const id = rec.proc && p.identity?.(rec.pid);
+	if (!rec.proc) {
+		// `startedAt` is written after the spawn, so the real worker started before it: a process
+		// that started well after it reused the pid. An unreadable start keeps the pid trusted.
+		const began = Date.parse(p.identity?.(rec.pid) ?? "");
+		return !(
+			Number.isFinite(began) && began - Date.parse(rec.startedAt) > 60_000
+		);
+	}
+	const id = p.identity?.(rec.pid);
 	return !id || sameStart(id, rec.proc);
 }
 
@@ -347,12 +359,17 @@ export function startWorker(
 	// Recorded before anything else can fail, so a worker is never left running unrecorded;
 	// the process identity, which costs a ps call, is added after.
 	writeFileAtomic(paths.record, JSON.stringify(rec));
-	const proc = p.identity?.(pid);
+	let proc = p.identity?.(pid);
+	for (let i = 1; proc === undefined && p.identity && i < IDENTITY_TRIES; i++)
+		proc = p.identity(pid);
 	if (proc === undefined) return rec;
 	const full = { ...rec, proc };
 	writeFileAtomic(paths.record, JSON.stringify(full));
 	return full;
 }
+
+/** How often a worker's process identity is read before it is left unrecorded. */
+const IDENTITY_TRIES = 3;
 
 const mtime = (f: string) => {
 	try {
@@ -394,12 +411,14 @@ async function lastProgress(
 	p: Procs,
 	now: number,
 	enough: number,
+	/** Whether a busy process under the pid counts; not when the pid may belong to another process. */
+	trustPid = true,
 ): Promise<number> {
 	const times = [
 		Date.parse(rec.startedAt),
 		mtime(rec.log),
 		mtime(rec.log.replace(/\.log$/, ".wait")),
-		cpuProgress(rec, p, now),
+		trustPid ? cpuProgress(rec, p, now) : 0,
 	];
 	if (now - Math.max(...times) < enough) return Math.max(...times);
 	// A removed worktree shows no progress rather than failing the probe.
@@ -492,6 +511,8 @@ type ProbeCtx = {
 export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
 	const p = ctx.procs ?? procs;
 	// The final message is only looked for once the worker has exited or gone quiet.
+	const now = (ctx.now ?? Date.now)();
+	const window = ctx.stallMin * 60_000;
 	if (!running(rec, p))
 		return finalText(rec) !== undefined
 			? { state: "finished" }
@@ -499,10 +520,17 @@ export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
 					state: "stalled",
 					reason: "the worker exited without writing its result",
 				};
-	const now = (ctx.now ?? Date.now)();
-	const window = ctx.stallMin * 60_000;
-	const quiet = now - (await lastProgress(rec, ctx.exec, p, now, window));
+	// A record without a process identity cannot tell its worker from a process that reused the
+	// pid, so that process's CPU is not read as the worker's work.
+	const quiet =
+		now - (await lastProgress(rec, ctx.exec, p, now, window, verified(rec, p)));
 	if (quiet < window) return { state: "alive" };
+	// A pid that cannot be told from the worker is never recorded as a stall: it stays alive until
+	// it exits, when the branch above settles it.
+	if (!verified(rec, p))
+		return finalText(rec) !== undefined
+			? { state: "finished" }
+			: { state: "alive" };
 	return finalText(rec) !== undefined
 		? { state: "finished" }
 		: {
@@ -566,7 +594,8 @@ export async function collect(
 	const p = ctx.procs ?? procs;
 	const state = seen ?? (await probe(rec, { ...ctx, procs: p }));
 	if (state.state === "alive") return undefined;
-	if (running(rec, p)) await p.stop(rec.pid);
+	// A pid that may belong to another process is never signalled.
+	if (running(rec, p) && verified(rec, p)) await p.stop(rec.pid);
 	const text = state.state === "finished" ? finalText(rec) : undefined;
 	let outcome: ParseOutcome =
 		text === undefined
