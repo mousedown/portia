@@ -443,6 +443,41 @@ describe("probe and collect", () => {
 		});
 	});
 
+	it("the process identity is read again when the first read fails", () => {
+		const s = started();
+		let calls = 0;
+		const procs: Procs = {
+			...s.procs,
+			identity: () => (++calls < 3 ? undefined : "Sat Nov 14 05:46:37 2026"),
+		};
+		const rec = startWorker(
+			{
+				dir: s.dir,
+				key: "ACME-3",
+				attempt: 1,
+				role: "child",
+				model: "sonnet",
+				worktree: "/wt/ACME-3",
+				brief: "b",
+				workers: testProfile().workers,
+				denyRules: [],
+			},
+			procs,
+			() => T0,
+		);
+		expect(rec.proc).toBe("Sat Nov 14 05:46:37 2026");
+	});
+
+	it("a record without an identity is not trusted to a live pid once its log is quiet", async () => {
+		const s = started();
+		const procs: Procs = { ...s.procs, identity: () => undefined };
+		const ctx = (now: number) => ({ ...at(s, now), procs });
+		expect(await probe(s.rec, ctx(T0 + 5 * MIN))).toEqual({ state: "alive" });
+		expect(await probe(s.rec, ctx(T0 + 46 * MIN))).toMatchObject({
+			state: "stalled",
+		});
+	});
+
 	it("a pid now held by a different process is not the worker: it is dead, and is never signalled", async () => {
 		const s = started();
 		const rec: WorkerRecord = { ...s.rec, proc: "Thu Jan  1 10:00:00 2026" };

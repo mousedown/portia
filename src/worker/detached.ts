@@ -347,12 +347,17 @@ export function startWorker(
 	// Recorded before anything else can fail, so a worker is never left running unrecorded;
 	// the process identity, which costs a ps call, is added after.
 	writeFileAtomic(paths.record, JSON.stringify(rec));
-	const proc = p.identity?.(pid);
+	let proc = p.identity?.(pid);
+	for (let i = 1; proc === undefined && p.identity && i < IDENTITY_TRIES; i++)
+		proc = p.identity(pid);
 	if (proc === undefined) return rec;
 	const full = { ...rec, proc };
 	writeFileAtomic(paths.record, JSON.stringify(full));
 	return full;
 }
+
+/** How often a worker's process identity is read before it is left unrecorded. */
+const IDENTITY_TRIES = 3;
 
 const mtime = (f: string) => {
 	try {
@@ -492,15 +497,27 @@ type ProbeCtx = {
 export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
 	const p = ctx.procs ?? procs;
 	// The final message is only looked for once the worker has exited or gone quiet.
-	if (!running(rec, p))
+	const now = (ctx.now ?? Date.now)();
+	const window = ctx.stallMin * 60_000;
+	// A record without a process identity cannot tell its worker from a process that reused the
+	// pid, so once its log has stopped growing the pid is not trusted.
+	const unverified =
+		!rec.proc &&
+		p.identity !== undefined &&
+		now -
+			Math.max(
+				Date.parse(rec.startedAt),
+				mtime(rec.log),
+				mtime(rec.log.replace(/\.log$/, ".wait")),
+			) >=
+			window;
+	if (unverified || !running(rec, p))
 		return finalText(rec) !== undefined
 			? { state: "finished" }
 			: {
 					state: "stalled",
 					reason: "the worker exited without writing its result",
 				};
-	const now = (ctx.now ?? Date.now)();
-	const window = ctx.stallMin * 60_000;
 	const quiet = now - (await lastProgress(rec, ctx.exec, p, now, window));
 	if (quiet < window) return { state: "alive" };
 	return finalText(rec) !== undefined
