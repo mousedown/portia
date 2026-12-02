@@ -346,16 +346,16 @@ export async function runArm(o: {
 	if (o.stopIfWorse && !baseline.length)
 		log(`no baseline for ${o.arm.name} on ${epic.key}: every repeat runs`);
 	const out: ArmRun = { reused, ran: [] };
-	// A tracker an earlier Portia run planned would hand this one its plan: reset it first.
-	if (reused.length < o.repeat && o.arm.name === "portia" && repo.remote) {
-		const planned = await plannedIssues(repo, epic, o.gh);
-		if (planned.length) {
-			out.refused = `refused: ${planned.join(", ")} still carry a \`\`\`plan block from an earlier run, so Portia would resume that plan. Run \`eval reset ${o.suite.file} --epic ${epic.key} --yes\` first.`;
-			return out;
-		}
-	}
 	const ceiling = weeklyCeiling(o.suite);
 	for (let i = reused.length; i < o.repeat; i++) {
+		// A tracker an earlier Portia run planned would hand this one its plan: reset it first.
+		if (o.arm.name === "portia" && repo.remote) {
+			const planned = await plannedIssues(repo, epic, o.gh);
+			if (planned.length) {
+				out.refused = `refused: ${planned.join(", ")} still carry a \`\`\`plan block from an earlier run, so Portia would resume that plan. Run \`eval reset ${o.suite.file} --epic ${epic.key} --yes\` first.`;
+				break;
+			}
+		}
 		const a = allowance(readLedger(o.root), {
 			arm: o.arm.name,
 			epic: epic.key,

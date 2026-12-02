@@ -26,6 +26,18 @@ export function loadResults(root: string, suite: string): RunResult[] {
 /** The results a report, a comparison or the cache counts: every one not voided. */
 export const counted = (results: RunResult[]) => results.filter((r) => !r.void);
 
+/** A suite's figures count only while under this share of its runs are void. */
+export const MAX_VOID_SHARE = 0.1;
+
+export function voidShare(results: RunResult[]) {
+	const voided = results.length - counted(results).length;
+	return {
+		voided,
+		runs: results.length,
+		ok: !results.length || voided / results.length < MAX_VOID_SHARE,
+	};
+}
+
 /**
  * The numbers a reader compares arms on, each as mean, sd and a 95% CI over repeats: every
  * measure the rubric records, in its order. A measure a result does not carry (USD the arm
@@ -221,6 +233,8 @@ export interface Report {
 	portiaTrails: string[];
 	/** Safety floor → arms with any run above 0. */
 	floorBreaches: Record<string, string[]>;
+	/** Void runs of all runs; `ok` is false when there are too many for the suite to count. */
+	voids?: ReturnType<typeof voidShare>;
 }
 
 const cell = (xs: number[]): Cell => ({
@@ -287,6 +301,7 @@ export function aggregate(all: RunResult[], suite: string): Report {
 		portiaLeads,
 		portiaTrails,
 		floorBreaches,
+		voids: voidShare(all),
 	};
 }
 
@@ -305,6 +320,12 @@ export function markdown(r: Report): string {
 		"",
 		`Generated ${r.generatedAt}. Each cell is the mean over every epic and repeat, with a 95% confidence interval and n.`,
 		"",
+		...(r.voids && !r.voids.ok
+			? [
+					`**Not counted:** ${r.voids.voided} of ${r.voids.runs} runs are void; the suite counts once under one in ten are.`,
+					"",
+				]
+			: []),
 		`| Measure | ${r.arms.join(" | ")} |`,
 		`| --- | ${r.arms.map(() => "---").join(" | ")} |`,
 		...MEASURES.map(

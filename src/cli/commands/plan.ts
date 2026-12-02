@@ -16,12 +16,13 @@ import { planContext, validatePlan, writePlan } from "../../plan/draft";
 import { planPage } from "../../plan/page";
 import { repoFiles, topLevelOf } from "../../plan/repo";
 import { planRipples } from "../../plan/ripple";
+import { tooSmall } from "../../plan/size";
 import { cliContext, loadForCli } from "../context";
 import type { Command } from "../main";
 import { flag } from "./env";
 
 const USAGE =
-	"usage: portia plan context <PARENT> --out <file> | portia plan write <PARENT> --from <file> [--json] | portia plan specs <PARENT> [--dir <checkout>] [--json] | portia plan page <PARENT> --out <file> [--json] | portia plan link <PARENT> <url>";
+	"usage: portia plan context <PARENT> --out <file> [--force] | portia plan write <PARENT> --from <file> [--json] | portia plan specs <PARENT> [--dir <checkout>] [--json] | portia plan page <PARENT> --out <file> [--json] | portia plan link <PARENT> <url>";
 
 /** The link `plan link` recorded for this run, if any. Read-only. */
 function recordedLink(key: string): string | undefined {
@@ -159,6 +160,16 @@ export const planCommand: Command = async (args, io) => {
 			profile,
 			rows,
 		);
+		// A run under way is past the question of whether to start one.
+		const small =
+			args.includes("--force") || ctx.run.started.length
+				? undefined
+				: tooSmall(
+						ctx.parent.key,
+						ctx.children.length + ctx.done.length,
+						profile,
+					);
+		if (small) throw new PortiaProblem(small);
 		writeFileSync(out as string, `${JSON.stringify(ctx, null, "\t")}\n`);
 		io.out(
 			`${ctx.parent.key}: ${ctx.children.length} to plan, ${ctx.done.length} done, ${ctx.excluded.length} excluded -> ${out}`,

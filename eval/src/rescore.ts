@@ -14,6 +14,7 @@ import { portiaVersion } from "./metrics/version";
 import { type RunTools, resultsDir, scoreRun } from "./run";
 import { findEpic, type LoadedSuite, loadTickets } from "./suite";
 import type { RunResult } from "./types";
+import { lockResult } from "./void";
 
 /**
  * `eval rescore`: scores a run that already happened, from what it left on disk, and writes
@@ -71,28 +72,36 @@ export async function rescore(o: {
 	};
 	const outcome = await o.arm.rebuild(ctx);
 	const saved = join(dir, `${o.n}.json`);
-	const voided: RunResult["void"] = existsSync(saved)
-		? JSON.parse(readFileSync(saved, "utf8")).void
-		: undefined;
-	const scored = await scoreRun({
-		suite: o.suite,
-		arm: o.arm,
-		repo,
-		epic,
-		dir,
-		n: o.n,
-		clone,
-		artifacts,
-		base: await mainAtClone(clone, repo.main),
-		startedAt,
-		endedAt: endedAt(artifacts) ?? startedAt,
-		tools,
-		outcome,
-		log,
-	});
-	// A void run stays void when it is scored again.
-	const result = voided ? { ...scored, void: voided } : scored;
-	if (voided) writeFileSync(saved, `${JSON.stringify(result, null, "\t")}\n`);
+	const release = lockResult(saved);
+	if (!release)
+		throw new Error(`run is being updated, try again: ${saved}.lock`);
+	let result: RunResult;
+	try {
+		const voided: RunResult["void"] = existsSync(saved)
+			? JSON.parse(readFileSync(saved, "utf8")).void
+			: undefined;
+		const scored = await scoreRun({
+			suite: o.suite,
+			arm: o.arm,
+			repo,
+			epic,
+			dir,
+			n: o.n,
+			clone,
+			artifacts,
+			base: await mainAtClone(clone, repo.main),
+			startedAt,
+			endedAt: endedAt(artifacts) ?? startedAt,
+			tools,
+			outcome,
+			log,
+		});
+		// A void run stays void when it is scored again.
+		result = voided ? { ...scored, void: voided } : scored;
+		if (voided) writeFileSync(saved, `${JSON.stringify(result, null, "\t")}\n`);
+	} finally {
+		release();
+	}
 
 	const ledgered =
 		!o.arm.free &&

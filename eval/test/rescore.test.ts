@@ -277,6 +277,22 @@ describe("rescore", () => {
 		expect(readLedger(root)).toHaveLength(2);
 	});
 
+	it("refuses while the result's lock is held, and leaves the result alone", async () => {
+		const file = join(resultsDir(root, "t", "portia", "ACME-500"), "2.json");
+		const before = readFileSync(file, "utf8");
+		writeFileSync(`${file}.lock`, "");
+		try {
+			await expect(
+				rescore({ suite, arm: portia, epicKey: "ACME-500", root, n: 2 }),
+			).rejects.toThrow(`run is being updated, try again: ${file}.lock`);
+			expect(readFileSync(file, "utf8")).toBe(before);
+			// The lock is its holder's to release.
+			expect(existsSync(`${file}.lock`)).toBe(true);
+		} finally {
+			rmSync(`${file}.lock`);
+		}
+	});
+
 	it("refuses an arm that cannot be rebuilt from disk, and a run that is not there", async () => {
 		const parallel = ARMS["claude-parallel"] as NonNullable<
 			(typeof ARMS)["claude-parallel"]
