@@ -1,4 +1,5 @@
 import type { RunRow } from "../../core/types";
+import type { Stall } from "../../drive/stall";
 import { tokens } from "./format";
 import { rowSteps, shortStep } from "./gates";
 import type { Phrase, Role } from "./types";
@@ -75,6 +76,23 @@ export const plainWhy = (why: string): string =>
 /** One sentence for one runlog row: every event line in the view comes from here. */
 export function phrase(row: RunRow, ctx: PhraseCtx = {}): Phrase {
 	const d = row.data ?? {};
+	// The stall sentinel's row: the child held, and each hold, with those drive released.
+	if (String(row.stage) === "stall") {
+		const s = d as Partial<Stall>;
+		const released = new Set((s.released ?? []).map((h) => h.detail));
+		return {
+			glyph: "parked",
+			label: `${str(s.child)} stalled`,
+			detail:
+				(s.holds ?? [])
+					.map(
+						(h) =>
+							`${h.kind} ${h.detail}${h.holder ? ` held by ${h.holder}` : ""}${released.has(h.detail) ? " (released)" : ""}`,
+					)
+					.join(" · ") || "no hold found",
+			role: "parked",
+		};
+	}
 	switch (row.stage) {
 		case "dispatched": {
 			const model = modelText(row.model);

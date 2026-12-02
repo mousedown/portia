@@ -15,6 +15,7 @@ import { resumeCommand } from "../cli/commands/resume";
 import { workerCommand } from "../cli/commands/worker";
 import { cliContext, loadForCli } from "../cli/context";
 import { approveTouches } from "../core/approvals";
+import { realExec } from "../core/exec";
 import { PortiaProblem } from "../core/exit";
 import { waitOf } from "../core/park";
 import { appendRow, readRows } from "../core/runlog";
@@ -29,6 +30,8 @@ import {
 import type { ChildState, ParentPlan, RunRow } from "../core/types";
 import { withLock } from "../gate/lock";
 import { LAND_LOCK, readEpic } from "../land/integration";
+import { notifySpec } from "../notify/park";
+import { notifyStall } from "../notify/stall";
 import type { Coupling } from "../plan/coupling";
 import type { ResumeAction } from "../resume/resume";
 import {
@@ -37,7 +40,7 @@ import {
 	scriptQuestions,
 	scriptSpecs,
 } from "./answers";
-import { diagnoseStall } from "./stall";
+import { recordStall } from "./stall";
 import {
 	type Called,
 	call,
@@ -437,29 +440,17 @@ export async function drive(parent: string): Promise<DriveResult> {
 				clearTimeout(timer);
 			}
 		};
-		// The stop for a job busy past the profile's limit, or for a stall the sentinel finds.
+		const jobs = () =>
+			[...busy].map(([child, b]) => ({ child, kind: b.kind, since: b.since }));
+		// The stop for a job busy past the profile's limit.
 		const overdue = (): Stop | undefined => {
 			const now = Date.now();
-			const jobs = [...busy].map(([child, b]) => ({
-				child,
-				kind: b.kind,
-				since: b.since,
-			}));
 			const limit = profile.stall.jobMinutes * 60_000;
-			const slow = jobs.find((j) => now - j.since >= limit);
-			if (slow)
-				return {
-					kind: "error",
-					message: `${slow.child}: the ${slow.kind} job has been busy for ${Math.round((now - slow.since) / 60_000)} minutes, past stall.jobMinutes (${profile.stall.jobMinutes})`,
-				};
-			const stall = diagnoseStall(
-				{ plan, rows: readRows(dir).rows, dir, profile, busy: jobs },
-				now,
-			);
-			return stall
+			const slow = jobs().find((j) => now - j.since >= limit);
+			return slow
 				? {
 						kind: "error",
-						message: `${stall.child}: stalled since ${stall.since}: ${stall.holds.map((h) => h.detail).join("; ")}`,
+						message: `${slow.child}: the ${slow.kind} job has been busy for ${Math.round((now - slow.since) / 60_000)} minutes, past stall.jobMinutes (${profile.stall.jobMinutes})`,
 					}
 				: undefined;
 		};
@@ -530,6 +521,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 			finish({ kind: "failed", child, step: at, reason });
 		let slotsFull = false;
 		const sensitive = picomatch(profile.sensitiveGlobs, { dot: true });
+		const notifyCtx = { exec: realExec, notify: notifySpec(profile) };
 		let seen = readRows(dir).rows.length;
 		let stuck: string | undefined;
 		const args = (child: string, ...extra: string[]) => [
@@ -561,6 +553,12 @@ export async function drive(parent: string): Promise<DriveResult> {
 						r.attempt,
 					);
 			seen = rows.length;
+			// The stall sentinel: names what holds ready work, and releases soft holds once.
+			const stall = recordStall(
+				{ plan, rows, dir, profile, busy: jobs() },
+				Date.now(),
+			);
+			if (stall) await notifyStall(plan.key, stall, notifyCtx);
 			const states = deriveStates(plan, rows, scheduleOf(profile));
 			const move = nextMove({
 				plan,
