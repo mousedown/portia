@@ -6,7 +6,7 @@ import { remindWithin } from "../../src/cli/commands/worker";
 import { testProfile } from "../../src/core/config";
 import { type ExecOpts, spawnExec, useSpawner } from "../../src/core/exec";
 import { runPath } from "../../src/core/rundir";
-import { appendRow } from "../../src/core/runlog";
+import { appendRow, readRows } from "../../src/core/runlog";
 import { REMINDERS } from "../../src/notify/park";
 import {
 	collect,
@@ -214,6 +214,47 @@ describe("stopping a stalled worker", () => {
 	});
 });
 
+describe("collecting a finished result", () => {
+	const finished = { state: "finished" as const };
+	const withResult = (proc?: string) => {
+		const rec = { ...quietWorker(), proc };
+		writeFileSync(rec.result, "{}");
+		return rec;
+	};
+
+	it("defers it while the process runs, and applies it once it is gone", async () => {
+		let live = true;
+		const { ctx } = timedCtx({
+			...timedProcs().procs,
+			alive: () => live,
+			identity: () => undefined,
+		});
+		const rec = withResult("Thu Jan 1 09:00:00 2026");
+		expect(await collect(rec, ctx, finished)).toBeUndefined();
+		live = false;
+		expect(await collect(rec, ctx, finished)).toBeDefined();
+	});
+
+	it("defers it for a live pid the record cannot identify", async () => {
+		const { ctx } = timedCtx(timedProcs().procs);
+		const rec = { ...withResult(), startedAt: new Date(T0).toISOString() };
+		expect(await collect(rec, ctx, finished)).toBeUndefined();
+	});
+
+	it("applies it once stopping the worker has ended its process", async () => {
+		let live = true;
+		const { ctx } = timedCtx({
+			...timedProcs().procs,
+			alive: () => live,
+			stop: () => {
+				live = false;
+			},
+		});
+		const rec = withResult("Thu Jan 1 09:00:00 2026");
+		expect(await collect(rec, ctx, finished)).toBeDefined();
+	});
+});
+
 describe("worker wait deadline", () => {
 	let run: Run | undefined;
 	afterEach(async () => {
@@ -310,6 +351,55 @@ describe("worker wait deadline", () => {
 			// The lock is released, so no reminding is left running.
 			expect(existsSync(join(runPath(PARENT), "notify.lock"))).toBe(false);
 		});
+	}, 180_000);
+
+	it("returns a stall at a deadline reached during application, recording nothing", async () => {
+		run = await fixtureRun({ workerFields: "waitMin: 0.2" });
+		await run.approvePlan();
+		await run.start(SPINE);
+		const results = () =>
+			readRows(runPath(PARENT)).rows.filter(
+				(r) => r.child === SPINE && r.stage === "result",
+			);
+		const wait = () =>
+			within(
+				(run as Run).portia(
+					"worker",
+					"wait",
+					SPINE,
+					"--parent",
+					PARENT,
+					"--poll",
+					"1",
+				),
+				60_000,
+			);
+		// The application's diff of the child's branch ends only when it is killed.
+		const killed: boolean[] = [];
+		const restore = useSpawner((cmd, args, opts) => {
+			if (cmd !== "git" || args[0] !== "diff" || args[1] !== "--name-only")
+				return spawnExec(cmd, args, opts);
+			return new Promise((resolve) => {
+				opts?.signal?.addEventListener("abort", () => {
+					killed.push(true);
+					resolve({ code: 137, stdout: "", stderr: "" });
+				});
+			});
+		});
+		try {
+			const w = await wait();
+			expect(w.settled).toBe(true);
+			if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
+		} finally {
+			restore();
+		}
+		expect(killed).toEqual([true]);
+		expect(results()).toEqual([]);
+		// The next wait applies it.
+		const next = await wait();
+		expect(next.settled).toBe(true);
+		if (next.settled) expect(JSON.parse(next.value.out).status).toBe("done");
+		expect(results()).toHaveLength(1);
 	}, 180_000);
 
 	it("ends drive instead of starting another wait", async () => {

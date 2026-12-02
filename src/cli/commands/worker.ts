@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { accountsOf, pickAccount } from "../../core/accounts";
-import { type Exec, isDryRun, realExec } from "../../core/exec";
+import { type Exec, execUntil, isDryRun, realExec } from "../../core/exec";
 import { EXIT, PortiaProblem } from "../../core/exit";
 import { readRows } from "../../core/runlog";
 import { deriveStates } from "../../core/state";
@@ -54,6 +54,52 @@ export async function remindWithin(
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+/** How long past the deadline an application that has recorded its result may take to end. */
+const APPLIED_GRACE_MS = 5_000;
+
+/** `work`'s value if it settles within `ms`, else undefined. */
+async function settledWithin<T>(
+	work: Promise<T>,
+	ms: number,
+): Promise<{ value: T } | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<undefined>((r) => {
+		// A longer delay than a timer holds would fire at once.
+		timer = setTimeout(
+			() => r(undefined),
+			Math.max(0, Math.min(ms, 2 ** 31 - 1)),
+		);
+	});
+	try {
+		return await Promise.race([work.then((value) => ({ value })), late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * `apply`, waited on no longer than `deadline`; undefined when it was not over by then. One that
+ * has not `recorded` its result by the deadline is cut, so it records nothing and the next wait
+ * applies it. One that has is given a moment to send its notices.
+ */
+async function applyBy<T>(
+	deadline: number,
+	recorded: () => boolean,
+	apply: () => Promise<T>,
+): Promise<{ value: T } | undefined> {
+	const cut = new AbortController();
+	const work = execUntil(cut.signal, apply);
+	const done = await settledWithin(work, deadline - Date.now());
+	if (done) return done;
+	// Nothing runs between this look and the abort, so no result is recorded in between.
+	const rest = work.catch((e: unknown) =>
+		console.error(`applying the result: ${(e as Error).message}`),
+	);
+	if (recorded()) await settledWithin(rest, APPLIED_GRACE_MS);
+	else cut.abort();
+	return undefined;
 }
 
 export const workerCommand: Command = async (args, io) => {
@@ -202,26 +248,28 @@ export const workerCommand: Command = async (args, io) => {
 			await remindWithin(left, dir, parent, notifySpec(profile));
 		}
 		const seen = await probe(rec, { ...ctx, deadline });
-		const late = Date.now() >= deadline;
-		// Past the deadline only a finished worker is applied: a stall seen then may rest on
-		// commands cut short to fit it.
+		// Past the deadline nothing is applied: a stall seen then may rest on commands cut short
+		// to fit it, and a finished result is the next wait's to apply.
 		const done =
-			seen.state === "finished" || !late
+			Date.now() < deadline
 				? await collect(rec, { ...ctx, deadline }, seen)
 				: undefined;
-		if (done) {
-			const applied = await applyResult(
-				key,
-				parent,
-				done.outcome,
-				done.tokens,
-				rec.attempt,
+		const recorded = () =>
+			readRows(dir).rows.some(
+				(r) =>
+					r.child === key && r.stage === "result" && r.attempt === rec.attempt,
 			);
-			io.out(JSON.stringify(applied));
-			return resultExit(applied);
+		if (done && Date.now() < deadline) {
+			const applied = await applyBy(deadline, recorded, () =>
+				applyResult(key, parent, done.outcome, done.tokens, rec.attempt),
+			);
+			if (applied) {
+				io.out(JSON.stringify(applied.value));
+				return resultExit(applied.value);
+			}
 		}
-		// Past its deadline the wait reports a stall and leaves the worker running.
-		if (late) {
+		// Past its deadline the wait reports a stall and leaves a running worker running.
+		if (Date.now() >= deadline) {
 			io.out(
 				JSON.stringify({
 					child: key,
@@ -283,7 +331,7 @@ export async function reconcileWorkers(
 		if (!done) {
 			out[key] = {
 				state: "alive",
-				detail: `pid ${rec.pid} may still be working: its identity cannot be read`,
+				detail: `pid ${rec.pid} may still be working: it cannot be confirmed gone`,
 			};
 			continue;
 		}

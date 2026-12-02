@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { PortiaProblem } from "./exit";
 
@@ -340,8 +341,29 @@ export function withNetRetry(inner: Exec, o: RetryOpts = {}): Exec {
 	};
 }
 
-export const realExec: Exec = (cmd, args, opts) =>
-	withNetRetry(isDryRun() ? dryRun(spawner) : spawner)(cmd, args, opts);
+const cuts = new AsyncLocalStorage<AbortSignal>();
+/** A command that was cut never answers, so nothing waiting on it goes on to act. */
+const never = () => new Promise<never>(() => {});
+
+/**
+ * Runs `fn` so that once `signal` aborts, every `realExec` command it has under way is killed,
+ * none is started, and none of them answers: `fn` gets no further than the command it is on.
+ */
+export const execUntil = <T>(
+	signal: AbortSignal,
+	fn: () => Promise<T>,
+): Promise<T> => cuts.run(signal, fn);
+
+export const realExec: Exec = (cmd, args, opts) => {
+	const run = withNetRetry(isDryRun() ? dryRun(spawner) : spawner);
+	const cut = cuts.getStore();
+	if (!cut) return run(cmd, args, opts);
+	if (cut.aborted) return never();
+	const signal = opts?.signal ? AbortSignal.any([opts.signal, cut]) : cut;
+	return run(cmd, args, { ...opts, signal }).then((r) =>
+		cut.aborted ? never() : r,
+	);
+};
 
 export async function must(
 	exec: Exec,
