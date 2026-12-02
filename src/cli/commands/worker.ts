@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { accountsOf, pickAccount } from "../../core/accounts";
-import { isDryRun, realExec } from "../../core/exec";
+import { type Exec, isDryRun, realExec } from "../../core/exec";
 import { EXIT, PortiaProblem } from "../../core/exit";
 import { readRows } from "../../core/runlog";
 import { deriveStates } from "../../core/state";
 import type { ParentPlan } from "../../core/types";
 import { readEnv } from "../../env/env";
-import { notifySpec, remindQuietly } from "../../notify/park";
+import { type NotifySpec, notifySpec, remindQuietly } from "../../notify/park";
 import {
 	collect,
 	currentProcs,
@@ -15,7 +15,7 @@ import {
 	readWorker,
 	running,
 	startWorker,
-	verified,
+	stoppable,
 	type WorkerRecord,
 	workerPaths,
 } from "../../worker/detached";
@@ -27,6 +27,34 @@ import { applyResult, resultExit } from "./result";
 
 const USAGE =
 	"usage: portia worker start <KEY> --parent <PARENT> [--note-file <file>] | portia worker wait <KEY> --parent <PARENT> [--poll <seconds>]";
+
+/**
+ * `remindQuietly` for at most `ms`: a notify command still running then is killed, and a
+ * wait for the notify lock is left behind.
+ */
+async function remindWithin(
+	ms: number,
+	dir: string,
+	parent: string,
+	notify: NotifySpec,
+): Promise<void> {
+	const cut = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<void>((resolve) => {
+		// A longer delay than a timer holds would fire at once.
+		timer = setTimeout(
+			() => {
+				cut.abort();
+				resolve();
+			},
+			Math.min(ms, 2 ** 31 - 1),
+		);
+	});
+	const exec: Exec = (cmd, args, opts) =>
+		realExec(cmd, args, { ...opts, signal: cut.signal });
+	await Promise.race([remindQuietly(dir, parent, { exec, notify }), expired]);
+	clearTimeout(timer);
+}
 
 export const workerCommand: Command = async (args, io) => {
 	const [sub, rawKey] = args;
@@ -100,7 +128,7 @@ export const workerCommand: Command = async (args, io) => {
 		}
 		// An older attempt's worker must be gone before another shares its worktree.
 		if (last && !current && runs(last)) {
-			if (!verified(last))
+			if (!stoppable(last, currentProcs(), ctx.probeTimeoutMs))
 				throw new PortiaProblem(
 					`${key} attempt ${last.attempt} runs as pid ${last.pid}, which cannot be confirmed as the old worker; stop it by hand before starting attempt ${dispatched.attempt}`,
 				);
@@ -168,12 +196,10 @@ export const workerCommand: Command = async (args, io) => {
 			io.out(JSON.stringify(stale));
 			return resultExit(stale);
 		}
-		if (Date.now() - reminded >= 60_000) {
+		const left = deadline - Date.now();
+		if (left > 0 && Date.now() - reminded >= 60_000) {
 			reminded = Date.now();
-			await remindQuietly(dir, parent, {
-				exec: realExec,
-				notify: notifySpec(profile),
-			});
+			await remindWithin(left, dir, parent, notifySpec(profile));
 		}
 		const seen = await probe(rec, { ...ctx, deadline });
 		const late = Date.now() >= deadline;

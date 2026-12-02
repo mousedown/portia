@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { testProfile } from "../../src/core/config";
-import type { ExecOpts } from "../../src/core/exec";
+import { type ExecOpts, spawnExec, useSpawner } from "../../src/core/exec";
+import { runPath } from "../../src/core/rundir";
+import { appendRow } from "../../src/core/runlog";
 import {
 	collect,
 	type Procs,
@@ -16,6 +18,7 @@ import {
 	PARENT,
 	type Run,
 	SPINE,
+	WAVE1,
 	within,
 } from "../acceptance/runs/support";
 
@@ -130,6 +133,36 @@ describe("probe command timeouts", () => {
 	});
 });
 
+describe("stopping a stalled worker", () => {
+	const stall = { state: "stalled" as const, reason: "quiet" };
+	const stops = async (identity: Procs["identity"]) => {
+		const stopped: number[] = [];
+		const { ctx } = timedCtx({
+			...timedProcs().procs,
+			identity,
+			stop: (pid) => {
+				stopped.push(pid);
+			},
+		});
+		const done = await collect(quietWorker(), ctx, stall);
+		expect(done?.outcome.ok).toBe(false);
+		return stopped;
+	};
+
+	it("leaves alone a pid whose identity cannot be read", async () => {
+		expect(await stops(() => undefined)).toEqual([]);
+	});
+
+	it("leaves alone a pid whose identity does not match", async () => {
+		expect(await stops(() => "Thu Jan 1 09:30:00 2026")).toEqual([]);
+	});
+
+	it("stops a pid whose identity matches, or where none can be read at all", async () => {
+		expect(await stops(() => "Thu Jan 1 09:00:00 2026")).toEqual([4242]);
+		expect(await stops(undefined)).toEqual([4242]);
+	});
+});
+
 describe("worker wait deadline", () => {
 	let run: Run | undefined;
 	afterEach(async () => {
@@ -150,6 +183,44 @@ describe("worker wait deadline", () => {
 		);
 		expect(w.settled).toBe(true);
 		if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
+	}, 180_000);
+
+	it("returns at its deadline while a parked sibling's reminder hangs", async () => {
+		run = await fixtureRun({
+			workers: { [SPINE]: { hang: "always" } },
+			workerFields: "waitMin: 0.05",
+			profile: 'notify: { onPark: "hang-notify", remindMin: 1 },',
+		});
+		await run.approvePlan();
+		await run.start(SPINE);
+		appendRow(runPath(PARENT), {
+			at: new Date(Date.now() - HOUR).toISOString(),
+			child: WAVE1[0],
+			stage: "result",
+			status: "parked",
+			attempt: 1,
+			data: { message: "Which way?" },
+		});
+		const signals: AbortSignal[] = [];
+		const restore = useSpawner((cmd, args, opts) => {
+			if (cmd !== "hang-notify") return spawnExec(cmd, args, opts);
+			if (opts?.signal) signals.push(opts.signal);
+			return new Promise(() => {});
+		});
+		const notify = process.env.PORTIA_NOTIFY;
+		delete process.env.PORTIA_NOTIFY;
+		try {
+			const w = await within(
+				run.portia("worker", "wait", SPINE, "--parent", PARENT, "--poll", "1"),
+				30_000,
+			);
+			expect(w.settled).toBe(true);
+			if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
+			expect(signals.map((s) => s.aborted)).toEqual([true]);
+		} finally {
+			process.env.PORTIA_NOTIFY = notify;
+			restore();
+		}
 	}, 180_000);
 
 	it("ends drive instead of starting another wait", async () => {

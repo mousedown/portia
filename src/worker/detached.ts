@@ -280,6 +280,21 @@ export const sameStart = (a: string, b: string | undefined): boolean =>
 export const verified = (rec: WorkerRecord, p: Procs = procs): boolean =>
 	!!rec.proc || !p.identity;
 
+/**
+ * Whether the pid may be signalled: it is alive and, where identities can be read, a fresh
+ * reading matches the record's. An unreadable one is no match, unlike in `running`.
+ */
+export function stoppable(
+	rec: WorkerRecord,
+	p: Procs = procs,
+	/** Milliseconds the `ps` behind the identity may take; 30 000 when unset. */
+	timeoutMs?: number,
+): boolean {
+	if (!p.alive(rec.pid)) return false;
+	if (!p.identity) return true;
+	return !!rec.proc && sameStart(rec.proc, p.identity(rec.pid, timeoutMs));
+}
+
 export function running(
 	rec: WorkerRecord,
 	p: Procs = procs,
@@ -644,8 +659,7 @@ export async function collect(
 	const state = seen ?? (await probe(rec, { ...ctx, procs: p }));
 	if (state.state === "alive") return undefined;
 	// A pid that may belong to another process is never signalled.
-	if (running(rec, p, ctx.probeTimeoutMs) && verified(rec, p))
-		await p.stop(rec.pid);
+	if (stoppable(rec, p, commandTimeout(ctx))) await p.stop(rec.pid);
 	const text = state.state === "finished" ? finalText(rec) : undefined;
 	let outcome: ParseOutcome =
 		text === undefined
