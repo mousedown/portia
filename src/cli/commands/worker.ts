@@ -16,6 +16,7 @@ import {
 	running,
 	startWorker,
 	verified,
+	type WorkerRecord,
 	workerPaths,
 } from "../../worker/detached";
 import { cliContext, loadForCli } from "../context";
@@ -70,7 +71,9 @@ export const workerCommand: Command = async (args, io) => {
 			);
 		const last = readRecord(dir, key);
 		const current = last?.attempt === dispatched.attempt;
-		if (last && current && running(last))
+		const runs = (r: WorkerRecord) =>
+			running(r, currentProcs(), ctx.probeTimeoutMs);
+		if (last && current && runs(last))
 			throw new PortiaProblem(
 				`${key} attempt ${dispatched.attempt} already runs as pid ${last.pid}`,
 			);
@@ -96,13 +99,13 @@ export const workerCommand: Command = async (args, io) => {
 			return EXIT.OK;
 		}
 		// An older attempt's worker must be gone before another shares its worktree.
-		if (last && !current && running(last)) {
+		if (last && !current && runs(last)) {
 			if (!verified(last))
 				throw new PortiaProblem(
 					`${key} attempt ${last.attempt} runs as pid ${last.pid}, which cannot be confirmed as the old worker; stop it by hand before starting attempt ${dispatched.attempt}`,
 				);
 			await currentProcs().stop(last.pid);
-			if (running(last))
+			if (runs(last))
 				throw new PortiaProblem(
 					`${key} attempt ${last.attempt} still runs as pid ${last.pid}; stop it before starting attempt ${dispatched.attempt}`,
 				);
@@ -172,7 +175,14 @@ export const workerCommand: Command = async (args, io) => {
 				notify: notifySpec(profile),
 			});
 		}
-		const done = await collect(rec, ctx);
+		const seen = await probe(rec, { ...ctx, deadline });
+		const late = Date.now() >= deadline;
+		// Past the deadline only a finished worker is applied: a stall seen then may rest on
+		// commands cut short to fit it.
+		const done =
+			seen.state === "finished" || !late
+				? await collect(rec, ctx, seen)
+				: undefined;
 		if (done) {
 			const applied = await applyResult(
 				key,
@@ -185,7 +195,7 @@ export const workerCommand: Command = async (args, io) => {
 			return resultExit(applied);
 		}
 		// Past its deadline the wait reports a stall and leaves the worker running.
-		if (Date.now() >= deadline) {
+		if (late) {
 			io.out(
 				JSON.stringify({
 					child: key,
@@ -195,7 +205,8 @@ export const workerCommand: Command = async (args, io) => {
 			);
 			return EXIT.PROBLEM;
 		}
-		await new Promise((r) => setTimeout(r, poll * 1000));
+		const nap = Math.max(0, Math.min(poll * 1000, deadline - Date.now()));
+		await new Promise((r) => setTimeout(r, nap));
 	}
 };
 
