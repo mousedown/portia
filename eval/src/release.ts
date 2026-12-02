@@ -104,16 +104,6 @@ export function figuresFor(
 	};
 }
 
-const parts = (v: string) => v.split(/[.-]/, 3).map(Number);
-const compare = (a: string, b: string) => {
-	const [x, y] = [parts(a), parts(b)];
-	for (let i = 0; i < 3; i++) {
-		const d = (x[i] ?? 0) - (y[i] ?? 0);
-		if (d) return d;
-	}
-	return 0;
-};
-
 /**
  * Whether `repo`'s HEAD is the code measured at `sha`: it descends from that commit, and
  * nothing but the release figures has changed since.
@@ -138,6 +128,19 @@ export function figuresEverRecorded(repo: string): boolean {
 	return !!p.stdout.toString().trim();
 }
 
+/** The versions with a release tag that `repo`'s HEAD descends from. */
+export function releasedVersions(repo: string): string[] {
+	const p = Bun.spawnSync(["git", "tag", "--list", "v*", "--merged", "HEAD"], {
+		cwd: repo,
+	});
+	if (p.exitCode) throw new Error(`could not list release tags: ${p.stderr}`);
+	return p.stdout
+		.toString()
+		.split("\n")
+		.filter(Boolean)
+		.map((tag) => tag.slice(1));
+}
+
 /** One figures file, or what is wrong with it. */
 function readFigures(file: string): ReleaseFigures | string {
 	let f: Record<string, unknown>;
@@ -158,7 +161,8 @@ function readFigures(file: string): ReleaseFigures | string {
  * not complete figures fails it. Before any release has figures there is nothing to hold
  * it to; after that, a release without its own fails. With `everRecorded`, an empty `dir`
  * fails when figures were recorded elsewhere. With `measured`, so does a release whose
- * figures are not of the code being released.
+ * figures are not of the code being released. With `released`, it is compared only with
+ * the versions listed there.
  */
 export function checkRelease(
 	dir: string,
@@ -166,6 +170,7 @@ export function checkRelease(
 	margin?: { tokens?: number },
 	measured?: (sha: string) => boolean,
 	everRecorded?: () => boolean,
+	released?: string[],
 ): { ok: boolean; reasons: string[]; note?: string } {
 	const read = existsSync(dir)
 		? readdirSync(dir)
@@ -184,8 +189,12 @@ export function checkRelease(
 		};
 	const current = all.find((f) => f.version === version);
 	const earlier = all
-		.filter((f) => compare(f.version, version) < 0)
-		.sort((a, b) => compare(b.version, a.version));
+		.filter(
+			(f) =>
+				Bun.semver.order(f.version, version) < 0 &&
+				(released?.includes(f.version) ?? true),
+		)
+		.sort((a, b) => Bun.semver.order(b.version, a.version));
 	if (!current)
 		return all.length
 			? {
@@ -239,6 +248,7 @@ if (import.meta.main) {
 			margin ? { tokens: Number(margin) } : undefined,
 			(measured) => measuredAtHead(repo, measured),
 			() => figuresEverRecorded(repo),
+			releasedVersions(repo),
 		);
 		if (r.note) console.log(r.note);
 		for (const reason of r.reasons) console.error(reason);

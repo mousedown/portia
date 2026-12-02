@@ -14,6 +14,7 @@ import {
 	figuresFor,
 	measuredAtHead,
 	releaseCheck,
+	releasedVersions,
 } from "../src/release";
 import { aggregate, loadResults, markdown } from "../src/report";
 import { ARMS, resultsDir } from "../src/run";
@@ -86,6 +87,41 @@ describe("checkRelease", () => {
 			note: "compared with 0.10.0",
 		});
 		expect(checkRelease(dir, "0.10.0").ok).toBe(false);
+	});
+
+	it("compares only with a tagged release, skipping figures that never were", () => {
+		const dir = releases({
+			"0.1.0": [1, 100],
+			"0.2.0": [0.5, 100],
+			"0.3.0": [0.75, 100],
+		});
+		const check = (released: string[]) =>
+			checkRelease(dir, "0.3.0", undefined, undefined, undefined, released);
+		expect(check(["0.1.0"])).toMatchObject({
+			ok: false,
+			note: "compared with 0.1.0",
+		});
+		// 0.2.5 is tagged but has no figures, and nothing else is.
+		expect(check(["0.2.5"])).toMatchObject({
+			ok: true,
+			note: "no earlier release has figures for suite v1",
+		});
+	});
+
+	it("orders prereleases before their release, and among themselves", () => {
+		const dir = releases({
+			"1.2.0-rc.1": [1, 100],
+			"1.2.0-rc.2": [0.5, 100],
+			"1.2.0": [0.75, 100],
+		});
+		expect(checkRelease(dir, "1.2.0")).toMatchObject({
+			ok: true,
+			note: "compared with 1.2.0-rc.2",
+		});
+		expect(checkRelease(dir, "1.2.0-rc.2")).toMatchObject({
+			ok: false,
+			note: "compared with 1.2.0-rc.1",
+		});
 	});
 
 	it("passes before any figures, and fails a release missing them after", () => {
@@ -167,6 +203,12 @@ describe("checkRelease", () => {
 		expect(check().ok).toBe(true);
 		const later = commit("more.ts");
 		expect(check().reasons.join()).toContain("not of this code");
+
+		// Only the release tags HEAD descends from count.
+		git("tag", "v0.0.9", sha);
+		git("tag", "v0.1.0");
+		git("tag", "other", sha);
+		expect(releasedVersions(repo).sort()).toEqual(["0.0.9", "0.1.0"]);
 
 		// A commit that is not an ancestor, though it differs in nothing else.
 		git("checkout", "-q", sha);
@@ -267,6 +309,33 @@ describe("voids", () => {
 		]);
 		expect(calls).toBe(1);
 		expect(filed).toEqual(["https://x/1", undefined]);
+		expect(readdirSync(dir)).toEqual(["1.json"]);
+	});
+
+	it("are not voided again while being filed, so the issue URL survives", async () => {
+		const root = mkdtempSync(join(tmpdir(), "eval-held-"));
+		const dir = resultsDir(root, "v1", "portia", "ACME-400");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "1.json"),
+			JSON.stringify(run("ACME-400", 1, true)),
+		);
+		const target = {
+			root,
+			suite: "v1",
+			arm: "portia",
+			epic: "ACME-400",
+			n: 1,
+		};
+		await fileIssueOnce(target, "o/r", async () => {
+			expect(() => voidRun({ ...target, reason: "again" })).toThrow(
+				"run is being updated, try again",
+			);
+			return { exitCode: 0, stdout: "https://x/1\n", stderr: "" };
+		});
+		expect(voidRun({ ...target, reason: "again" }).void?.issue).toBe(
+			"https://x/1",
+		);
 		expect(readdirSync(dir)).toEqual(["1.json"]);
 	});
 
