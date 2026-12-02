@@ -1,0 +1,184 @@
+// The release gate: Portia's figures on the suite, one file per release in eval/releases/,
+// each checked against the release before it.
+//   bun src/release.ts record <suite.json> --version X.Y.Z --sha <portia commit>   (from eval/, after the runs)
+//   bun src/release.ts check --version X.Y.Z                                      (in the release workflow)
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { mean } from "./metrics/time";
+import { counted, loadResults, voidShare } from "./report";
+import { type LoadedSuite, loadSuite } from "./suite";
+import type { RunResult } from "./types";
+
+export interface EvalFigures {
+	/** Share of scenarios passed, 0 to 1. */
+	passRate: number;
+	/** Mean tokens per run. */
+	tokens: number;
+}
+
+export interface ReleaseFigures extends EvalFigures {
+	version: string;
+	suite: string;
+	/** The Portia commit the runs were on. */
+	sha: string;
+}
+
+export const TOKEN_MARGIN = 0.1;
+export const MIN_RUNS = 3;
+
+export function releaseCheck(
+	last: EvalFigures,
+	current: EvalFigures,
+	margin: { tokens?: number } = {},
+): { ok: boolean; reasons: string[] } {
+	const reasons: string[] = [];
+	const allowed = margin.tokens ?? TOKEN_MARGIN;
+	const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
+	// A mean of the same fractions in another order may differ in its last bits.
+	if (current.passRate < last.passRate - 1e-9)
+		reasons.push(
+			`pass rate fell from ${pct(last.passRate)} to ${pct(current.passRate)}`,
+		);
+	if (current.tokens > last.tokens * (1 + allowed))
+		reasons.push(
+			`tokens per run rose from ${Math.round(last.tokens)} to ${Math.round(current.tokens)}, more than ${pct(allowed)}`,
+		);
+	return { ok: !reasons.length, reasons };
+}
+
+/**
+ * Portia's figures on one commit: the mean over the suite's epics of each epic's mean, so
+ * extra repeats of one epic do not weigh it more. Refused while too many of that commit's
+ * runs are void, or an epic has too few.
+ */
+export function figuresFor(
+	results: RunResult[],
+	suite: LoadedSuite,
+	sha: string,
+): EvalFigures {
+	const mine = results.filter(
+		(r) =>
+			r.arm === "portia" &&
+			r.tools?.portia?.sha?.startsWith(sha) &&
+			!r.tools.portia.dirty,
+	);
+	const voids = voidShare(mine);
+	if (!voids.ok)
+		throw new Error(
+			`not counted: ${voids.voided} of ${voids.runs} runs on ${sha} are void, and under one in ten may be`,
+		);
+	const perEpic = suite.repos
+		.flatMap((r) => r.epics)
+		.map((e) => {
+			const runs = counted(mine).filter((r) => r.epic === e.key);
+			if (runs.length < MIN_RUNS)
+				throw new Error(
+					`${e.key} has ${runs.length} run(s) on ${sha}; ${MIN_RUNS} are needed`,
+				);
+			return {
+				passRate: mean(runs.map((r) => r.scores.correctness.passRate)),
+				tokens: mean(runs.map((r) => r.scores.cost.tokens)),
+			};
+		});
+	return {
+		passRate: mean(perEpic.map((e) => e.passRate)),
+		tokens: mean(perEpic.map((e) => e.tokens)),
+	};
+}
+
+const parts = (v: string) => v.split(/[.-]/, 3).map(Number);
+const compare = (a: string, b: string) => {
+	const [x, y] = [parts(a), parts(b)];
+	for (let i = 0; i < 3; i++) {
+		const d = (x[i] ?? 0) - (y[i] ?? 0);
+		if (d) return d;
+	}
+	return 0;
+};
+
+/**
+ * Whether `version` may be released, from the figures in `dir`. Before any release has
+ * figures there is nothing to hold it to; after that, a release without its own fails.
+ */
+export function checkRelease(
+	dir: string,
+	version: string,
+	margin?: { tokens?: number },
+): { ok: boolean; reasons: string[]; note?: string } {
+	const all: ReleaseFigures[] = existsSync(dir)
+		? readdirSync(dir)
+				.filter((f) => f.endsWith(".json"))
+				.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")))
+		: [];
+	const current = all.find((f) => f.version === version);
+	const earlier = all
+		.filter((f) => compare(f.version, version) < 0)
+		.sort((a, b) => compare(b.version, a.version));
+	if (!current)
+		return earlier.length
+			? {
+					ok: false,
+					reasons: [
+						`no eval figures for ${version}: run the suite on it and record them`,
+					],
+				}
+			: { ok: true, reasons: [], note: "no release has eval figures yet" };
+	// Another suite's figures measure something else.
+	const last = earlier.find((f) => f.suite === current.suite);
+	if (!last)
+		return {
+			ok: true,
+			reasons: [],
+			note: `no earlier release has figures for suite ${current.suite}`,
+		};
+	return {
+		...releaseCheck(last, current, margin),
+		note: `compared with ${last.version}`,
+	};
+}
+
+if (import.meta.main) {
+	const [cmd, ...rest] = process.argv.slice(2);
+	const flag = (name: string) => {
+		const i = rest.indexOf(name);
+		return i >= 0 ? rest[i + 1] : undefined;
+	};
+	const dir = join(import.meta.dir, "../releases");
+	const version = flag("--version");
+	const file = rest[0];
+	const sha = flag("--sha");
+	if (cmd === "check" && version) {
+		const margin = flag("--token-margin");
+		const r = checkRelease(
+			dir,
+			version,
+			margin ? { tokens: Number(margin) } : undefined,
+		);
+		if (r.note) console.log(r.note);
+		for (const reason of r.reasons) console.error(reason);
+		process.exit(r.ok ? 0 : 1);
+	} else if (cmd === "record" && file && version && sha) {
+		const suite = loadSuite(file);
+		const figures: ReleaseFigures = {
+			version,
+			suite: suite.version,
+			sha,
+			...figuresFor(loadResults(process.cwd(), suite.version), suite, sha),
+		};
+		mkdirSync(dir, { recursive: true });
+		const out = join(dir, `${version}.json`);
+		writeFileSync(out, `${JSON.stringify(figures, null, "\t")}\n`);
+		console.log(out);
+	} else {
+		console.error(
+			"usage: release.ts record <suite.json> --version V --sha S | release.ts check --version V [--token-margin 0.1]",
+		);
+		process.exit(1);
+	}
+}

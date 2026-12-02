@@ -78,6 +78,24 @@ The result, its artifacts and its tokens in the ledger stay, but `eval report`, 
 and the cache (reused repeats and the `--stop-if-worse` baseline) leave it out; `eval compare`
 says how many it left out. A rescore keeps the void.
 
+With `EVAL_ISSUE_REPO=owner/repo` set, the first void of a run also files an issue there with
+the reason and the end of the run's `eval.log`. While one run in ten or more is void, `eval
+report` marks the suite not counted.
+
+## Releases
+
+Every release is measured before it is tagged, from `eval/`:
+
+1. Run the suite on the commit to be released, every arm, at least three runs per arm per epic.
+2. `bun src/release.ts record suites/v1/suite.json --version X.Y.Z --sha <commit>` writes
+   `releases/X.Y.Z.json`: Portia's pass rate and tokens per run, each the mean of the epics'
+   means. It refuses fewer than three counted runs of an epic, or too many void runs.
+3. Commit that file and tag.
+
+The release workflow runs `release.ts check`, which compares it with the latest earlier
+release on the same suite and fails when the pass rate is lower or tokens are more than 10%
+higher (`--token-margin`). Once any release has figures, a release without its own fails.
+
 ## Between runs
 
 A Portia run changes the tracker: it writes a ```` ```plan ```` block into every issue's body,

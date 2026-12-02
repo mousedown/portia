@@ -13,8 +13,10 @@
 //   bun run eval rescore suites/v1/suite.json --arm portia --epic ACME-400 --n 2  -> scored from disk, nothing run
 //   bun run eval reset suites/v1/suite.json --epic ACME-400 [--yes]  -> the tracker as filed, dry run without --yes
 //   bun run eval void suites/v1/suite.json --arm portia --epic ACME-400 --n 1 --reason "…"  -> left out of report, compare and cache
-import { mkdirSync, writeFileSync } from "node:fs";
+//   EVAL_ISSUE_REPO=owner/repo bun run eval void …      -> also files an issue with the run's log
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { spawnExec } from "./arms/claude";
 import {
 	allowance,
 	changelogTokens,
@@ -29,9 +31,10 @@ import { preflight } from "./preflight";
 import { aggregate, loadResults, markdown } from "./report";
 import { rescore } from "./rescore";
 import { applyReset, loadProfile, resetPlan } from "./reset";
-import { ARMS, type ArmRun, runArm } from "./run";
+import { ARMS, type ArmRun, resultsDir, runArm } from "./run";
 import { findEpic, loadSuite, loadTickets } from "./suite";
 import { voidRun } from "./void";
+import { fileVoidIssue } from "./void-issue";
 
 const USAGE = `usage: eval run <suite.json> --arm <${Object.keys(ARMS).join("|")}> --epic KEY [--repeat N] [--n N] [--fresh] [--stop-if-worse] [--iteration I]
        eval preflight <suite.json> --arm A --epic KEY
@@ -249,17 +252,27 @@ if (cmd === "arms") {
 	const n = Number(flag("--n"));
 	const reason = flag("--reason");
 	if (!file || !armName || !epic || !(n > 0) || !reason) fail(USAGE);
-	const x = voidRun({
+	const target = {
 		root,
 		suite: loadSuite(file).version,
 		arm: armOf(armName).name,
 		epic,
 		n,
-		reason,
-	});
+	};
+	const saved = join(
+		resultsDir(root, target.suite, target.arm, epic),
+		`${n}.json`,
+	);
+	// Voiding again only replaces the reason: its issue is already filed.
+	const again =
+		existsSync(saved) && !!JSON.parse(readFileSync(saved, "utf8")).void;
+	const x = voidRun({ ...target, reason });
 	console.log(
 		JSON.stringify({ arm: x.arm, epic: x.epic, n: x.n, void: x.void }),
 	);
+	const issues = process.env.EVAL_ISSUE_REPO;
+	if (issues && !again)
+		console.error(await fileVoidIssue(x, issues, spawnExec));
 } else if (cmd === "compare") {
 	const file = rest[0] ?? fail(USAGE);
 	const before = flag("--before") ?? fail(USAGE);
