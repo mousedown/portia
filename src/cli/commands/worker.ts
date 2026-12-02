@@ -51,6 +51,7 @@ export const workerCommand: Command = async (args, io) => {
 	const ctx = {
 		exec: realExec,
 		stallMin: profile.workers.stallMin,
+		probeTimeoutMs: profile.workers.probeTimeoutSec * 1000,
 		limitCooldownMin: profile.workers.limitCooldownMin,
 		accounts: accountsOf(profile.workers),
 	};
@@ -147,6 +148,7 @@ export const workerCommand: Command = async (args, io) => {
 		);
 	// Siblings parked while this worker runs are reminded from here, at most once a minute.
 	let reminded = 0;
+	const deadline = Date.now() + profile.workers.waitMin * 60_000;
 	for (;;) {
 		// A fresh dispatch supersedes this attempt: leave it unrecorded for the next wait.
 		const latest = readRows(dir)
@@ -182,6 +184,17 @@ export const workerCommand: Command = async (args, io) => {
 			io.out(JSON.stringify(applied));
 			return resultExit(applied);
 		}
+		// Past its deadline the wait reports a stall and leaves the worker running.
+		if (Date.now() >= deadline) {
+			io.out(
+				JSON.stringify({
+					child: key,
+					status: "stalled",
+					reason: `worker wait passed its deadline of ${profile.workers.waitMin} min (workers.waitMin)`,
+				}),
+			);
+			return EXIT.PROBLEM;
+		}
 		await new Promise((r) => setTimeout(r, poll * 1000));
 	}
 };
@@ -201,6 +214,7 @@ export async function reconcileWorkers(
 	const ctx = {
 		exec: realExec,
 		stallMin: profile.workers.stallMin,
+		probeTimeoutMs: profile.workers.probeTimeoutSec * 1000,
 		limitCooldownMin: profile.workers.limitCooldownMin,
 		accounts: accountsOf(profile.workers),
 		procs: currentProcs(),
