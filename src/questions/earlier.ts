@@ -78,7 +78,8 @@ export function answersIn(dir: string, rows?: RunRow[]): KnownAnswer[] {
 				]
 			: [],
 	);
-	return [...parked, ...asked];
+	// Read back to front, a later answer to a parked question comes before a pre-run one.
+	return [...asked, ...parked];
 }
 
 const scriptKey = (child: string, question: string, answer: string) =>
@@ -135,12 +136,21 @@ export function knownAnswers(
 	const repo = repoOfRun(dir);
 	const runs = join(o.home ?? portiaHome(), "runs");
 	if (!repo || !existsSync(runs)) return own.reverse();
-	const others = readdirSync(runs)
+	const others = readable(() => readdirSync(runs))
 		.map((name) => join(runs, name))
 		.filter((d) => basename(d) !== basename(dir) && repoOfRun(d) === repo)
-		.flatMap((d) => answersIn(d))
+		.flatMap((d) => readable(() => answersIn(d)))
 		.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
 	return [...own.reverse(), ...others];
+}
+
+/** What `read` returns, or nothing when it throws: one unreadable run never costs the rest. */
+function readable<T>(read: () => T[]): T[] {
+	try {
+		return read();
+	} catch {
+		return [];
+	}
 }
 
 /** The questions a child already had answered by rule in this run: a rule answers each once. */
@@ -162,20 +172,25 @@ function ruledBefore(rows: RunRow[], child: string): Set<string> {
 /**
  * The earlier answer to each of `asked`, when every one has one; undefined when any has
  * none, or was answered by rule for this child already (the answer did not settle it, so
- * the person decides this time).
+ * the person decides this time). Within the run `o.run`, an answer counts only when this
+ * child asked it or no child did: a sibling's answer settled the sibling's own part.
  */
 export function answerByRule(
 	asked: Asked[],
 	known: KnownAnswer[],
-	o: { rows?: RunRow[]; child?: string } = {},
+	o: { rows?: RunRow[]; child?: string; run?: string } = {},
 ): RuleAnswer[] | undefined {
 	if (!asked.length) return undefined;
 	const ruled = o.child ? ruledBefore(o.rows ?? [], o.child) : new Set();
+	const covers = (k: KnownAnswer) =>
+		k.run !== o.run || !k.child || k.child === o.child;
 	const out: RuleAnswer[] = [];
 	for (const a of asked) {
 		const q = sameQuestion(a.question);
 		if (!q || ruled.has(q)) return undefined;
-		const source = known.find((k) => sameQuestion(k.question) === q);
+		const source = known.find(
+			(k) => covers(k) && sameQuestion(k.question) === q,
+		);
 		if (!source) return undefined;
 		out.push({ question: a.question, answer: source.answer, source });
 	}

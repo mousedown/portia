@@ -1,9 +1,11 @@
+import { basename } from "node:path";
 import picomatch from "picomatch";
 import { integrationBranch } from "../core/branches";
 import type { Profile } from "../core/config";
 import { type Exec, must } from "../core/exec";
 import { appendRow, readRows } from "../core/runlog";
-import type { Ripple, SpecClaim } from "../core/types";
+import type { Ripple, RunRow, SpecClaim } from "../core/types";
+import { PARK_REPEATS, parkRepeats } from "../drive/steps";
 import { readEnv } from "../env/env";
 import { withLock } from "../gate/lock";
 import type { Tracker } from "../plan/tracker";
@@ -175,14 +177,38 @@ export async function applyOutcome(
 	}
 	// A park naming a sibling waits on that sibling's landing, which drive settles itself:
 	// neither an earlier answer nor a default may move the child past it.
-	const own = siblingFree(message, key, ctx.siblings) ? asked : [];
+	const own = [
+		message,
+		...asked.flatMap((a) => [a.question, ...(a.options ?? [])]),
+	].every((text) => siblingFree(text, key, ctx.siblings))
+		? asked
+		: [];
 	const rows = own.length ? readRows(ctx.dir).rows : [];
-	const ruled = own.length
-		? answerByRule(own, knownAnswers(ctx.dir, { rows, except: key }), {
-				rows,
-				child: key,
-			})
-		: undefined;
+	// The same park again and again on one head: an earlier answer did not move it, so the person decides.
+	const repeated =
+		own.length &&
+		parkRepeats(
+			[
+				...rows,
+				{
+					at: new Date().toISOString(),
+					child: key,
+					attempt: ctx.attempt,
+					stage: "result",
+					status: "parked",
+					data: { message, head },
+				} satisfies RunRow,
+			],
+			key,
+		).length >= PARK_REPEATS;
+	const ruled =
+		own.length && !repeated
+			? answerByRule(own, knownAnswers(ctx.dir, { rows, except: key }), {
+					rows,
+					child: key,
+					run: basename(ctx.dir),
+				})
+			: undefined;
 	const defaultAt = defaultDeadline(own, ctx.profile.questions);
 	const dup = await withLock(
 		ctx.dir,

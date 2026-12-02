@@ -152,6 +152,49 @@ describe("knownAnswers", () => {
 	});
 });
 
+describe("knownAnswers, reading history", () => {
+	it("keeps this run's answers when another run of the repository cannot be read", () => {
+		const h = home();
+		const now = run(h, "GH-1", "app");
+		answered(now, "GH-4", "Which greeting?", "Hello.");
+		const bad = run(h, "GH-90", "app");
+		mkdirSync(join(bad, "questions.json"));
+		expect(knownAnswers(now, { home: h }).map((k) => k.answer)).toEqual([
+			"Hello.",
+		]);
+	});
+
+	it("puts a later answer to a parked question before an answer given before the run", () => {
+		const h = home();
+		const now = run(h, "GH-1", "app");
+		writeFileSync(
+			join(now, "questions.json"),
+			JSON.stringify([
+				{
+					id: "GH-1/open-1",
+					kind: "open",
+					question: "Which greeting?",
+					answer: "Hi.",
+				},
+			]),
+		);
+		answered(now, "GH-4", "Which greeting?", "Hey.");
+		answered(
+			now,
+			"GH-4",
+			"Which greeting?",
+			"Hello.",
+			"person",
+			"2026-10-02T09:00:00.000Z",
+		);
+		expect(knownAnswers(now, { home: h }).map((k) => k.answer)).toEqual([
+			"Hello.",
+			"Hey.",
+			"Hi.",
+		]);
+	});
+});
+
 describe("answerByRule", () => {
 	const known = [
 		{
@@ -206,6 +249,48 @@ describe("answerByRule", () => {
 		const asked = [{ question: "should it shout" }];
 		expect(answerByRule(asked, known, { rows, child: "GH-3" })).toBeUndefined();
 		expect(answerByRule(asked, known, { rows, child: "GH-4" })).toHaveLength(1);
+	});
+
+	it("takes from this run only the child's own or the epic's answer, never a sibling's", () => {
+		const inRun = [
+			{
+				question: "Should I proceed?",
+				answer: "Yes.",
+				run: "GH-1",
+				child: "GH-4",
+			},
+		];
+		const asked = [{ question: "Should I proceed?" }];
+		const o = { child: "GH-3", run: "GH-1" };
+		expect(answerByRule(asked, inRun, o)).toBeUndefined();
+		const epic = [
+			{ question: "Should I proceed?", answer: "No.", run: "GH-1" },
+		];
+		expect(answerByRule(asked, epic, o)?.[0]?.answer).toBe("No.");
+		expect(
+			answerByRule(
+				asked,
+				[{ ...inRun[0], child: "GH-3" }] as typeof inRun,
+				o,
+			)?.[0]?.answer,
+		).toBe("Yes.");
+	});
+
+	it("takes an earlier run's answer whichever child asked it there", () => {
+		const earlier = [
+			{
+				question: "Which greeting?",
+				answer: "Hello.",
+				run: "GH-90",
+				child: "GH-91",
+			},
+		];
+		expect(
+			answerByRule([{ question: "Which greeting?" }], earlier, {
+				child: "GH-3",
+				run: "GH-1",
+			})?.[0]?.source.run,
+		).toBe("GH-90");
 	});
 
 	it("treats spacing and case as the same question", () => {
@@ -458,6 +543,20 @@ describe("answer rounds in insights", () => {
 	});
 });
 
+/** Answers given before the run in `dir`, at the epic: no child asked them. */
+const preRun = (dir: string, ...qa: [string, string][]) =>
+	writeFileSync(
+		join(dir, "questions.json"),
+		JSON.stringify(
+			qa.map(([question, answer], i) => ({
+				id: `GH-1/open-${i + 1}`,
+				kind: "open",
+				question,
+				answer,
+			})),
+		),
+	);
+
 describe("applying a parked result", () => {
 	const setup = () => {
 		const h = home();
@@ -472,7 +571,7 @@ describe("applying a parked result", () => {
 				envFile: "/x",
 			}),
 		);
-		answered(dir, "GH-4", "Which greeting?", "Hello.");
+		preRun(dir, ["Which greeting?", "Hello."]);
 		const { exec } = fakeExec((c) =>
 			c.args[0] === "rev-parse"
 				? { stdout: "abc1234fff\n" }
@@ -534,13 +633,67 @@ describe("applying a parked result", () => {
 			"Which greeting? It lives in src/b/greet.ts.",
 		]) {
 			const s = setup();
-			answered(s.dir, "GH-4", question, "Hello.");
+			preRun(s.dir, [question, "Hello."]);
 			await applyOutcome(parkedOn(question), "GH-3", s.ctx);
 			const rows = readRows(s.dir).rows.filter((r) => r.child === "GH-3");
 			expect(rows.map((r) => r.stage)).toEqual(["result"]);
 			expect(rows[0]?.data?.defaultAt).toBeUndefined();
 			expect(s.onPark).toHaveBeenCalledOnce();
 		}
+	});
+
+	it("waits on a sibling named in any question or option: no rule, no default", async () => {
+		const s = setup();
+		preRun(s.dir, ["Which greeting?", "Hello."], ["Which file?", "src/a/x.ts"]);
+		const base = parkedOn("Which greeting?").result;
+		await applyOutcome(
+			{
+				ok: true,
+				result: {
+					...base,
+					question: "Which greeting?",
+					questions: [
+						{
+							question: "Which greeting?",
+							options: ["Hi", "Hello"],
+							recommended: 1,
+							safeDefault: true,
+						},
+						{
+							question: "Which file?",
+							options: ["src/a/x.ts", "src/b/greet.ts"],
+							recommended: 0,
+							safeDefault: true,
+						},
+					],
+				},
+			},
+			"GH-3",
+			s.ctx,
+		);
+		const rows = readRows(s.dir).rows.filter((r) => r.child === "GH-3");
+		expect(rows.map((r) => r.stage)).toEqual(["result"]);
+		expect(rows[0]?.data?.defaultAt).toBeUndefined();
+		expect(s.onPark).toHaveBeenCalledOnce();
+	});
+
+	it("sends a park repeated on one head to the person, not to an earlier answer", async () => {
+		const s = setup();
+		for (const attempt of [1, 2])
+			appendRow(s.dir, {
+				child: "GH-3",
+				attempt,
+				stage: "result",
+				status: "parked",
+				data: { message: "Which greeting?", head: "abc1234fff" },
+			});
+		await applyOutcome(parkedOn("Which greeting?"), "GH-3", {
+			...s.ctx,
+			attempt: 3,
+		});
+		const last = readRows(s.dir).rows.at(-1);
+		expect(last).toMatchObject({ child: "GH-3", stage: "result", attempt: 3 });
+		expect(s.onPark).toHaveBeenCalledOnce();
 	});
 
 	it("sets a default deadline only for a question the worker marked safe", async () => {
