@@ -9,6 +9,16 @@ export interface Sibling {
 	touches: string[];
 }
 
+/** A repository path written in free text, as a park's question writes one. */
+export const PATH_IN_TEXT = /(?:^|[\s`'"(<[])((?:[\w.-]+\/)+[\w.-]+)/g;
+
+/** Whether `text` names the sibling: its key, or a path inside its touches. */
+export function namesSibling(text: string, s: Sibling): boolean {
+	if (text.includes(s.key)) return true;
+	const theirs = picomatch(s.touches, { dot: true });
+	return [...text.matchAll(PATH_IN_TEXT)].some((m) => !!m[1] && theirs(m[1]));
+}
+
 /** A file outside the child's touches that a ripple cannot carry. */
 export interface Blocker {
 	file: string;
