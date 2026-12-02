@@ -224,16 +224,27 @@ export async function withLock<T>(
 	}
 }
 
-/** `withLock` for a short synchronous critical section; it blocks the thread while it waits. */
+/**
+ * `withLock` for a short synchronous critical section. It is re-entrant inside the call chain
+ * holding the lock, and fails at once when another call chain in this process holds it: that
+ * holder cannot run to release it while this one blocks the thread. Only a holder in another
+ * process is waited for, and that wait blocks the thread.
+ */
 export function withLockSync<T>(
 	dir: string,
 	fn: () => T,
 	opts: LockOpts & { name: string },
 ): T {
 	const path = join(dir, opts.name);
+	if (holding.getStore()?.has(path)) return fn();
 	const deadline = Date.now() + (opts.timeoutMs ?? 5_000);
 	let token = tryTake(path);
 	while (token === undefined) {
+		if (held.has(resolve(path)))
+			throw new PortiaProblem(
+				opts.problem ??
+					`the lock at ${path} is held by another task in this process`,
+			);
 		if (Date.now() >= deadline) throw timedOut(path, opts);
 		Atomics.wait(
 			new Int32Array(new SharedArrayBuffer(4)),
@@ -244,7 +255,7 @@ export function withLockSync<T>(
 		token = tryTake(path);
 	}
 	try {
-		return fn();
+		return holding.run(new Set([...(holding.getStore() ?? []), path]), fn);
 	} finally {
 		release(path, token);
 	}

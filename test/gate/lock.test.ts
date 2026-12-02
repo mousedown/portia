@@ -210,6 +210,43 @@ it("withLockSync reclaims a dead holder and times out on a live one", () => {
 	).toThrow("busy");
 });
 
+it("withLockSync is re-entrant inside the call chain holding the lock", async () => {
+	const d = dir();
+	const opts = { name: "accounts.lock", timeoutMs: 5_000 };
+	expect(
+		await withLock(d, async () => withLockSync(d, () => "inner", opts), opts),
+	).toBe("inner");
+	expect(
+		withLockSync(d, () => withLockSync(d, () => "nested", opts), opts),
+	).toBe("nested");
+});
+
+it("withLockSync fails at once while another call chain in this process holds the lock", async () => {
+	const d = dir();
+	const opts = { name: "accounts.lock", timeoutMs: 5_000 };
+	let release = () => {};
+	let taken = () => {};
+	const isTaken = new Promise<void>((r) => {
+		taken = r;
+	});
+	const other = withLock(
+		d,
+		() =>
+			new Promise<void>((r) => {
+				release = r;
+				taken();
+			}),
+		opts,
+	);
+	await isTaken;
+	const start = Date.now();
+	expect(() => withLockSync(d, () => 1, opts)).toThrow(PortiaProblem);
+	expect(Date.now() - start).toBeLessThan(100);
+	release();
+	await other;
+	expect(withLockSync(d, () => "free", opts)).toBe("free");
+});
+
 it("processes racing to take over a dead holder's lock still hold it one at a time", async () => {
 	const d = dir();
 	writeFileSync(join(d, "race.lock"), "999999");
