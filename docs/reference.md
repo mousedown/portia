@@ -234,7 +234,7 @@ A fully commented profile for a fictional monorepo, showing every option (Postgr
 | `waveGate` | every `gates.epic` step | `{ steps: ["<epic step>", …] }`: `gates.epic` steps that `portia gate wave` runs after each wave but the last, on the integration tip brought up to main; the next wave waits for them to pass. A name that is not a `gates.epic` step fails the profile. `{ steps: [] }` turns the wave gate off, as does a profile with no `gates.epic` steps; `portia check` says so. |
 | `stall` | `{ afterMinutes: 30, jobMinutes: 60 }` | When `portia drive` counts a run stalled: a child is ready and nothing was dispatched, landed or gated for `afterMinutes`, or one background land, wait or gate job has been busy for `jobMinutes`. |
 | `questions` | *(none)* | Optional `{ defaultAfterMinutes }`: a question still unanswered after that long takes the worker's recommended answer, and the run records that it did. Absent, a question waits on the person. |
-| `insights` | `{ file: false, reviewMisses: false }` | What `portia insights` acts on. `file`: `--file` files a finished run's causes costing more than `fileAbove` (`{ tokens, minutes }`) as issues in the profile's tracker; off, `--file` prints what it would file. `reviewMisses`: a kind of defect the child review missed on two or more epics is added to that repository's review brief as a named check. |
+| `insights` | `{ file: false, reviewMisses: false }` | What `portia insights` acts on. `file`: `--file` files a finished run's causes costing more than `fileAbove` (`{ tokens, minutes }`) as issues in the profile's tracker; off, `--file` prints what it would file. `reviewMisses`: `portia insights` records what got past the child review, and a kind of defect missed on two or more epics is added to that repository's review brief as a named check. See [Review misses](#review-misses). |
 | `minChildren` | *(none)* | Optional: an epic with fewer children is small enough to run without Portia; `portia plan` says so and stops unless forced. |
 | `landOnGatedTip` | `false` | A child merges only onto the integration tip its rebase was gated against. If another child landed while it waited on CI, it rebases, gates and waits on CI again before merging. |
 | `directLand` | *(none)* | Optional `{ maxChildren: 4 }`. An epic of at most `maxChildren` children, none with a `design:` line, lands each child without a PR or CI wait of its own: after the same exit gate on the rebased head and the child review, and under `land.lock`, its gated tree goes onto the integration branch as one commit (subject `<PR title> [<KEY>]`, trailer `Portia-Child: <KEY>`), fast forward only, on exactly the tip it was gated against; a tip that moved re-gates first. The landed row has `direct: true`, the pushed commit as `sha` and the gated head as `gated`. A land that died after its push finds the commit by its trailer and records it landed. CI still runs on the epic PR before main, and nothing is pushed to main. |
@@ -372,6 +372,20 @@ At run time a child may change test and generated files outside its touches with
 A kind with no parks may be left out or listed with `count: 0`.
 
 `portia insights` also says in how many runs a wave gate ran (`totals.waveGateRuns` in the JSON), so a run whose wave gate caught nothing is told apart from one that never ran it. With `--detailed`, `detail.waveGates` lists each run's wave gates as `[{ run, ran: [{ wave, steps, ok }] }]`, `ran` empty when none did.
+
+### Review misses
+
+With `insights.reviewMisses`, `portia insights` first gathers, for each of this repository's runs it reports on, what was found after the child review passed a landed child, in the files that review covered:
+
+| `source` | What counts |
+| --- | --- |
+| `outside-review` | a review comment on the epic PR from an account that is not a bot. |
+| `epic-gate` | an epic gate failure whose record names the file. |
+| `follow-up` | a commit within 14 days of the child landing whose subject starts with `fix` or `revert`, in the history of the current checkout. |
+
+Each miss is given one kind from its text: `missing-test`, `error-handling`, `contract`, `migration`, `authorisation`, `i18n`, `accessibility`, `duplication`, `docs` or `other`. They are kept in the run directory (`misses.json`); gathering again does not count one twice. The report shows them by kind for each repository (`misses` in the JSON).
+
+`portia insights --review-brief` prints this repository's review brief: a named check, with examples, for every kind missed on two or more epics. It prints nothing when there is none, or when `reviewMisses` is off. It gathers nothing itself. To give the checks to the [child review](#child-review), have `review.child.cmd` run it and pass the output to the reviewer.
 
 ---
 
