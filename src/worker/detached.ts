@@ -645,7 +645,8 @@ export function logTokens(log: string): number {
 /**
  * A finished or stalled worker's outcome, after stopping its process if it still runs;
  * undefined while it is alive, or may be: a stalled one whose identity cannot be read is
- * neither stopped nor judged, and a finished one is left until its process is gone. A stall is a failed outcome naming the reason. A failure
+ * neither stopped nor judged, and a finished one is left until its process is gone. A stall
+ * is a failed outcome naming the reason. A failure
  * that ends on the account's usage limit benches that account until it resets, and its
  * reason starts with `usage-limit:` so the retry goes to another account; one that ends
  * on the account not being logged in benches it until cleared, starting `not-logged-in:`.
