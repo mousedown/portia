@@ -66,10 +66,10 @@ export interface Procs {
 	alive(pid: number): boolean;
 	/** Stops the worker's process group and resolves once it is gone. */
 	stop(pid: number): void | Promise<void>;
-	/** What identifies the process behind a pid: its start time. */
-	identity?(pid: number): string | undefined;
-	/** CPU seconds used by the worker and every process under it. */
-	cpu?(pid: number): number | undefined;
+	/** What identifies the process behind a pid: its start time; `timeoutMs` bounds the `ps` it runs. */
+	identity?(pid: number, timeoutMs?: number): string | undefined;
+	/** CPU seconds used by the worker and every process under it; `timeoutMs` bounds the `ps` it runs. */
+	cpu?(pid: number, timeoutMs?: number): number | undefined;
 }
 
 const signal = (pid: number, sig: NodeJS.Signals | 0) => {
@@ -81,11 +81,16 @@ const signal = (pid: number, sig: NodeJS.Signals | 0) => {
 	}
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const ps = (args: string[]) => {
+/** How long a `ps` or a probe command may take unless told otherwise. */
+const PROBE_TIMEOUT_MS = 30_000;
+const ps = (args: string[], timeoutMs = PROBE_TIMEOUT_MS) => {
 	try {
 		// A fixed locale, so `lstart` reads the same whoever recorded it.
 		return execFileSync("ps", args, {
 			encoding: "utf8",
+			// A fraction of a millisecond is refused outright.
+			timeout: Math.ceil(timeoutMs),
+			killSignal: "SIGKILL",
 			env: { ...process.env, LC_ALL: "C", LANG: "C" },
 		});
 	} catch {
@@ -205,10 +210,10 @@ export const realProcs: Procs = {
 			if (!signal(pid, 0)) return;
 		}
 	},
-	identity: (pid) =>
-		ps(["-o", "lstart=", "-p", String(pid)])?.trim() || undefined,
-	cpu: (pid) => {
-		const out = ps(["-A", "-o", "pid=,ppid=,pgid=,time="]);
+	identity: (pid, timeoutMs) =>
+		ps(["-o", "lstart=", "-p", String(pid)], timeoutMs)?.trim() || undefined,
+	cpu: (pid, timeoutMs) => {
+		const out = ps(["-A", "-o", "pid=,ppid=,pgid=,time="], timeoutMs);
 		return out === undefined ? undefined : treeCpu(out, pid);
 	},
 };
@@ -275,17 +280,37 @@ export const sameStart = (a: string, b: string | undefined): boolean =>
 export const verified = (rec: WorkerRecord, p: Procs = procs): boolean =>
 	!!rec.proc || !p.identity;
 
-export function running(rec: WorkerRecord, p: Procs = procs): boolean {
+/**
+ * Whether the pid may be signalled: it is alive and, where identities can be read, a fresh
+ * reading matches the record's. An unreadable one is no match, unlike in `running`.
+ */
+export function stoppable(
+	rec: WorkerRecord,
+	p: Procs = procs,
+	/** Milliseconds the `ps` behind the identity may take; 30 000 when unset. */
+	timeoutMs?: number,
+): boolean {
+	if (!p.alive(rec.pid)) return false;
+	if (!p.identity) return true;
+	return !!rec.proc && sameStart(rec.proc, p.identity(rec.pid, timeoutMs));
+}
+
+export function running(
+	rec: WorkerRecord,
+	p: Procs = procs,
+	/** Milliseconds the `ps` behind the identity may take; 30 000 when unset. */
+	timeoutMs?: number,
+): boolean {
 	if (!p.alive(rec.pid)) return false;
 	if (!rec.proc) {
 		// `startedAt` is written after the spawn, so the real worker started before it: a process
 		// that started well after it reused the pid. An unreadable start keeps the pid trusted.
-		const began = Date.parse(p.identity?.(rec.pid) ?? "");
+		const began = Date.parse(p.identity?.(rec.pid, timeoutMs) ?? "");
 		return !(
 			Number.isFinite(began) && began - Date.parse(rec.startedAt) > 60_000
 		);
 	}
-	const id = p.identity?.(rec.pid);
+	const id = p.identity?.(rec.pid, timeoutMs);
 	return !id || sameStart(id, rec.proc);
 }
 
@@ -359,9 +384,10 @@ export function startWorker(
 	// Recorded before anything else can fail, so a worker is never left running unrecorded;
 	// the process identity, which costs a ps call, is added after.
 	writeFileAtomic(paths.record, JSON.stringify(rec));
-	let proc = p.identity?.(pid);
+	const timeoutMs = o.workers.probeTimeoutSec * 1000;
+	let proc = p.identity?.(pid, timeoutMs);
 	for (let i = 1; proc === undefined && p.identity && i < IDENTITY_TRIES; i++)
-		proc = p.identity(pid);
+		proc = p.identity(pid, timeoutMs);
 	if (proc === undefined) return rec;
 	const full = { ...rec, proc };
 	writeFileAtomic(paths.record, JSON.stringify(full));
@@ -384,7 +410,12 @@ const BUSY = 0.05;
 const SAMPLE_MS = 10_000;
 
 /** When the worker's process tree was last seen busy, from CPU samples kept beside its log. */
-function cpuProgress(rec: WorkerRecord, p: Procs, now: number): number {
+function cpuProgress(
+	rec: WorkerRecord,
+	p: Procs,
+	now: number,
+	timeout: () => number,
+): number {
 	if (!p.cpu) return 0;
 	const file = rec.log.replace(/\.log$/, ".cpu.json");
 	let prev: { cpu: number; seen: number; at: number } | undefined;
@@ -393,7 +424,7 @@ function cpuProgress(rec: WorkerRecord, p: Procs, now: number): number {
 	} catch {}
 	// A recent sample stands, so the process table is not read again for it.
 	if (prev && now - prev.seen < SAMPLE_MS) return prev.at;
-	const cpu = p.cpu(rec.pid);
+	const cpu = p.cpu(rec.pid, timeout());
 	if (cpu === undefined) return 0;
 	const busy = prev && (cpu - prev.cpu) * 1000 >= BUSY * (now - prev.seen);
 	const at = busy ? now : (prev?.at ?? Date.parse(rec.startedAt));
@@ -411,6 +442,7 @@ async function lastProgress(
 	p: Procs,
 	now: number,
 	enough: number,
+	timeout: () => number,
 	/** Whether a busy process under the pid counts; not when the pid may belong to another process. */
 	trustPid = true,
 ): Promise<number> {
@@ -418,16 +450,18 @@ async function lastProgress(
 		Date.parse(rec.startedAt),
 		mtime(rec.log),
 		mtime(rec.log.replace(/\.log$/, ".wait")),
-		trustPid ? cpuProgress(rec, p, now) : 0,
+		trustPid ? cpuProgress(rec, p, now, timeout) : 0,
 	];
 	if (now - Math.max(...times) < enough) return Math.max(...times);
 	// A removed worktree shows no progress rather than failing the probe.
 	const git = (args: string[]) =>
-		exec("git", args, { cwd: rec.worktree }).catch(() => ({
-			code: 1,
-			stdout: "",
-			stderr: "",
-		}));
+		exec("git", args, { cwd: rec.worktree, timeoutMs: timeout() }).catch(
+			() => ({
+				code: 1,
+				stdout: "",
+				stderr: "",
+			}),
+		);
 	const [head, dirty] = await Promise.all([
 		git(["log", "-1", "--format=%ct"]),
 		git(["status", "--porcelain", "--untracked-files=all"]),
@@ -498,6 +532,13 @@ function finalText(rec: WorkerRecord): string | undefined {
 type ProbeCtx = {
 	exec: Exec;
 	stallMin: number;
+	/** Milliseconds any one command the probe runs may take before it is killed; 30 000 when unset. */
+	probeTimeoutMs?: number;
+	/**
+	 * When the caller stops waiting, on `now`'s clock: no command the probe runs lasts past it
+	 * by more than a second.
+	 */
+	deadline?: number;
 	procs?: Procs;
 	now?: () => number;
 	/** Minutes an account rests after a usage limit that names no reset time. */
@@ -508,12 +549,28 @@ type ProbeCtx = {
 	accounts?: Account[];
 };
 
+/**
+ * How far past a deadline the commands bound by it may run, all of them together: enough to
+ * answer when healthy, and it makes one that is cut short end after the deadline, never just
+ * before it.
+ */
+const DEADLINE_GRACE_MS = 1_000;
+
+function commandTimeout(ctx: ProbeCtx): number {
+	const each = ctx.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
+	if (ctx.deadline === undefined) return each;
+	const left = ctx.deadline + DEADLINE_GRACE_MS - (ctx.now ?? Date.now)();
+	// Never 0, which may mean no limit at all.
+	return Math.max(1, Math.min(each, left));
+}
+
 export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
 	const p = ctx.procs ?? procs;
 	// The final message is only looked for once the worker has exited or gone quiet.
 	const now = (ctx.now ?? Date.now)();
 	const window = ctx.stallMin * 60_000;
-	if (!running(rec, p))
+	const timeout = () => commandTimeout(ctx);
+	if (!running(rec, p, timeout()))
 		return finalText(rec) !== undefined
 			? { state: "finished" }
 			: {
@@ -523,7 +580,16 @@ export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
 	// A record without a process identity cannot tell its worker from a process that reused the
 	// pid, so that process's CPU is not read as the worker's work.
 	const quiet =
-		now - (await lastProgress(rec, ctx.exec, p, now, window, verified(rec, p)));
+		now -
+		(await lastProgress(
+			rec,
+			ctx.exec,
+			p,
+			now,
+			window,
+			timeout,
+			verified(rec, p),
+		));
 	if (quiet < window) return { state: "alive" };
 	// A pid that cannot be told from the worker is never recorded as a stall: it stays alive until
 	// it exits, when the branch above settles it.
@@ -578,7 +644,10 @@ export function logTokens(log: string): number {
 
 /**
  * A finished or stalled worker's outcome, after stopping its process if it still runs;
- * undefined while it is alive. A stall is a failed outcome naming the reason. A failure
+ * undefined while it is alive, or may be: a stalled one whose identity cannot be read is
+ * neither stopped nor judged, and a finished one is left until its process is gone. Past
+ * `ctx.deadline` no worker is stopped, and one still to be stopped is not judged. A stall
+ * is a failed outcome naming the reason. A failure
  * that ends on the account's usage limit benches that account until it resets, and its
  * reason starts with `usage-limit:` so the retry goes to another account; one that ends
  * on the account not being logged in benches it until cleared, starting `not-logged-in:`.
@@ -595,7 +664,16 @@ export async function collect(
 	const state = seen ?? (await probe(rec, { ...ctx, procs: p }));
 	if (state.state === "alive") return undefined;
 	// A pid that may belong to another process is never signalled.
-	if (running(rec, p) && verified(rec, p)) await p.stop(rec.pid);
+	if (stoppable(rec, p, commandTimeout(ctx))) {
+		// Reading its identity takes time: past the deadline the worker is left running.
+		if (ctx.deadline !== undefined && (ctx.now ?? Date.now)() >= ctx.deadline)
+			return undefined;
+		await p.stop(rec.pid);
+	} else if (state.state === "stalled" && running(rec, p, commandTimeout(ctx)))
+		return undefined;
+	// A worker still running may yet rewrite its result or its worktree.
+	if (state.state === "finished" && running(rec, p, commandTimeout(ctx)))
+		return undefined;
 	const text = state.state === "finished" ? finalText(rec) : undefined;
 	let outcome: ParseOutcome =
 		text === undefined
