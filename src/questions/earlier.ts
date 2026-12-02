@@ -189,9 +189,21 @@ function ruledBefore(rows: RunRow[], child: string): Set<string> {
 }
 
 /**
+ * Whether an earlier answer still fits the question asked now: with options, only when it
+ * is one of them, since the choices have moved on from it otherwise; without, always.
+ */
+function stillFits(a: Asked, answer: string): boolean {
+	const options = (a.options ?? []).filter((o) => typeof o === "string");
+	return (
+		!options.length ||
+		options.some((o) => sameQuestion(o) === sameQuestion(answer))
+	);
+}
+
+/**
  * The earlier answer to each of `asked`, when every one has one; undefined when any has
- * none, or was answered by rule for this child already (the answer did not settle it, so
- * the person decides this time). Within the run `o.run`, an answer counts only when this
+ * none, its earlier answer is none of the options offered now, or was answered by rule
+ * for this child already (the answer did not settle it, so the person decides this time). Within the run `o.run`, an answer counts only when this
  * child asked it or no child did: a sibling's answer settled the sibling's own part.
  */
 export function answerByRule(
@@ -210,7 +222,7 @@ export function answerByRule(
 		const source = known.find(
 			(k) => covers(k) && sameQuestion(k.question) === q,
 		);
-		if (!source) return undefined;
+		if (!source || !stillFits(a, source.answer)) return undefined;
 		out.push({ question: a.question, answer: source.answer, source });
 	}
 	return out;

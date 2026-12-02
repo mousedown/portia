@@ -276,6 +276,18 @@ describe("answerByRule", () => {
 		).toBeUndefined();
 	});
 
+	it("takes an earlier answer for a question with options only when it is one of them", () => {
+		const shout = (options: string[]) => [
+			{ question: "Should it shout?", options, recommended: 0 },
+		];
+		expect(answerByRule(shout(["yes", "no"]), known)?.[0]?.answer).toBe("No.");
+		expect(answerByRule(shout(["Whisper", "Sing"]), known)).toBeUndefined();
+		// Without options the earlier answer is taken as it stands.
+		expect(
+			answerByRule([{ question: "Should it shout?" }], known),
+		).toHaveLength(1);
+	});
+
 	it("answers a child's question by rule once: asked again, it goes to the person", () => {
 		const dir = run(home(), "GH-1");
 		appendRow(dir, {

@@ -30,7 +30,8 @@ const EVAL = join(import.meta.dirname, "../../../eval/src");
  * work of `drive-worker.ts` and finishes.
  * - `hang`: it never finishes and never writes anything ("first": only on attempt 1).
  * - `ask`: it parks with these questions, each with options and a recommendation, until its
- *   brief contains `unless`; then it does the scripted work. One question is returned as
+ *   brief contains `unless`; then it does the scripted work. `unless` is the first option
+ *   and the one recommended. One question is returned as
  *   the result's `question`, several as its `questions`.
  */
 export type Behaviour =
@@ -49,7 +50,7 @@ if (b.hang === "always" || (b.hang === "first" && attempt === 1)) {
 	setInterval(() => {}, 60_000);
 } else if (b.ask && !brief.includes(b.unless)) {
 	const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-	const asked = b.ask.map((question) => ({ question, options: ["Yes", "No"], recommended: 0 }));
+	const asked = b.ask.map((question) => ({ question, options: [b.unless, "Something else"], recommended: 0 }));
 	const text = JSON.stringify({
 		child,
 		head,
