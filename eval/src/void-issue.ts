@@ -1,24 +1,22 @@
-// A run the harness broke is a harness bug: file it, with the end of the run's log.
-import { existsSync, readFileSync } from "node:fs";
+// A run the harness broke is a harness bug: file it, saying where the run's log is.
 import { join } from "node:path";
 import type { Exec } from "./arms/claude";
 import type { RunResult } from "./types";
 
-const LOG_LINES = 60;
-
+/** The log itself is not sent: it may hold what should not be posted. */
 export function voidIssue(r: RunResult): { title: string; body: string } {
-	const log = join(r.artifacts, "eval.log");
-	const tail =
-		r.artifacts && existsSync(log)
-			? readFileSync(log, "utf8")
-					.trimEnd()
-					.split("\n")
-					.slice(-LOG_LINES)
-					.join("\n")
-			: "(no log was kept)";
 	return {
 		title: `eval: ${r.arm} on ${r.epic} run ${r.n} voided: ${r.void?.reason}`,
-		body: `Suite ${r.suite}, harness bug: ${r.void?.reason}\n\nThe end of the run's log:\n\n~~~\n${tail}\n~~~\n`,
+		body: `Harness bug: ${r.void?.reason}
+
+- Suite: ${r.suite}
+- Arm: ${r.arm}
+- Epic: ${r.epic}
+- Run: ${r.n}
+- Log, on the machine that ran it: \`${join(r.artifacts, "eval.log")}\`
+
+Check the log, then attach the relevant part here by hand.
+`,
 	};
 }
 

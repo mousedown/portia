@@ -15,6 +15,7 @@ import {
 	measuredAtHead,
 	releaseCheck,
 	releasedVersions,
+	taggedFigures,
 } from "../src/release";
 import { aggregate, loadResults, markdown } from "../src/report";
 import { ARMS, resultsDir } from "../src/run";
@@ -73,6 +74,16 @@ describe("releaseCheck", () => {
 		expect(releaseCheck(last, { passRate: 1, tokens: 110 }).ok).toBe(true);
 		expect(releaseCheck(last, { passRate: 1, tokens: 112 }).ok).toBe(false);
 	});
+
+	it("fails on a margin that is not a number of 0 or more", () => {
+		const same = { passRate: 1, tokens: 100 };
+		for (const tokens of [Number.NaN, -0.1, Number.POSITIVE_INFINITY]) {
+			const r = releaseCheck(same, same, { tokens });
+			expect(r.ok).toBe(false);
+			expect(r.reasons.join()).toContain("token margin");
+		}
+		expect(releaseCheck(same, same, { tokens: 0 }).ok).toBe(true);
+	});
 });
 
 describe("checkRelease", () => {
@@ -89,23 +100,64 @@ describe("checkRelease", () => {
 		expect(checkRelease(dir, "0.10.0").ok).toBe(false);
 	});
 
+	const figures = (version: string, passRate: number) => ({
+		version,
+		text: JSON.stringify({
+			version,
+			suite: "v1",
+			sha: "a",
+			passRate,
+			tokens: 100,
+		}),
+	});
+	const against = (
+		dir: string,
+		version: string,
+		tags: { version: string; text?: string }[],
+	) => checkRelease(dir, version, undefined, undefined, undefined, () => tags);
+
 	it("compares only with a tagged release, skipping figures that never were", () => {
 		const dir = releases({
 			"0.1.0": [1, 100],
 			"0.2.0": [0.5, 100],
 			"0.3.0": [0.75, 100],
 		});
-		const check = (released: string[]) =>
-			checkRelease(dir, "0.3.0", undefined, undefined, undefined, released);
-		expect(check(["0.1.0"])).toMatchObject({
+		expect(against(dir, "0.3.0", [figures("0.1.0", 1)])).toMatchObject({
 			ok: false,
 			note: "compared with 0.1.0",
 		});
-		// 0.2.5 is tagged but has no figures, and nothing else is.
-		expect(check(["0.2.5"])).toMatchObject({
+	});
+
+	it("reads the earlier release's figures from its tag, not the working tree", () => {
+		// Edited after the tag to let a worse release through.
+		const dir = releases({ "0.1.0": [0.5, 100], "0.2.0": [0.75, 100] });
+		const r = against(dir, "0.2.0", [figures("0.1.0", 1)]);
+		expect(r.ok).toBe(false);
+		expect(r.reasons.join()).toContain("pass rate fell from 100.0%");
+	});
+
+	it("passes with a note when no earlier tag holds figures", () => {
+		const dir = releases({ "0.1.0": [1, 100], "0.2.0": [0.5, 100] });
+		expect(against(dir, "0.2.0", [{ version: "0.1.0" }])).toMatchObject({
 			ok: true,
 			note: "no earlier release has figures for suite v1",
 		});
+	});
+
+	it("fails on bad tagged figures, naming the tag and the field", () => {
+		const dir = releases({ "0.1.0": [1, 100], "0.2.0": [1, 100] });
+		const check = (text: string) =>
+			against(dir, "0.2.0", [{ version: "0.1.0", text }]);
+		const lacking = check('{"version":"0.1.0","suite":"v1","sha":"a"}');
+		expect(lacking.ok).toBe(false);
+		expect(lacking.reasons.join()).toContain(
+			"v0.1.0:eval/releases/0.1.0.json: passRate",
+		);
+		const broken = check("{");
+		expect(broken.ok).toBe(false);
+		expect(broken.reasons.join()).toContain(
+			"v0.1.0:eval/releases/0.1.0.json does not parse",
+		);
 	});
 
 	it("orders prereleases before their release, and among themselves", () => {
@@ -209,6 +261,15 @@ describe("checkRelease", () => {
 		git("tag", "v0.1.0");
 		git("tag", "other", sha);
 		expect(releasedVersions(repo).sort()).toEqual(["0.0.9", "0.1.0"]);
+		// Each tag's own figures file: v0.0.9 was tagged before there was one.
+		writeFileSync(join(repo, "eval/releases/0.1.0.json"), "edited");
+		expect(
+			taggedFigures(repo).sort((a, b) => a.version.localeCompare(b.version)),
+		).toEqual([
+			{ version: "0.0.9" },
+			{ version: "0.1.0", text: "eval/releases/0.1.0.json" },
+		]);
+		git("checkout", "-q", "--", "eval/releases");
 
 		// A commit that is not an ancestor, though it differs in nothing else.
 		git("checkout", "-q", sha);
@@ -339,7 +400,7 @@ describe("voids", () => {
 		expect(readdirSync(dir)).toEqual(["1.json"]);
 	});
 
-	it("file an issue with the run's log", async () => {
+	it("file an issue that says where the log is, without posting it", async () => {
 		const artifacts = mkdtempSync(join(tmpdir(), "eval-log-"));
 		writeFileSync(join(artifacts, "eval.log"), "the session was cut off\n");
 		let sent: string[] = [];
@@ -359,6 +420,17 @@ describe("voids", () => {
 			"--repo",
 			"o/r",
 		]);
-		expect(sent.at(-1)).toContain("the session was cut off");
+		const body = sent.at(-1);
+		for (const part of [
+			"Suite: v1",
+			"Arm: portia",
+			"Epic: ACME-400",
+			"Run: 1",
+			"crash",
+			join(artifacts, "eval.log"),
+			"by hand",
+		])
+			expect(body).toContain(part);
+		expect(body).not.toContain("the session was cut off");
 	});
 });

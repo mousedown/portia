@@ -33,6 +33,8 @@ export interface ReleaseFigures extends EvalFigures {
 export const TOKEN_MARGIN = 0.1;
 export const MIN_RUNS = 3;
 
+const isMargin = (x: number) => Number.isFinite(x) && x >= 0;
+
 export function releaseCheck(
 	last: EvalFigures,
 	current: EvalFigures,
@@ -40,6 +42,11 @@ export function releaseCheck(
 ): { ok: boolean; reasons: string[] } {
 	const reasons: string[] = [];
 	const allowed = margin.tokens ?? TOKEN_MARGIN;
+	if (!isMargin(allowed))
+		return {
+			ok: false,
+			reasons: [`the token margin is no number of 0 or more: ${allowed}`],
+		};
 	const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
 	// A mean of the same fractions in another order may differ in its last bits.
 	if (current.passRate < last.passRate - 1e-9)
@@ -141,18 +148,31 @@ export function releasedVersions(repo: string): string[] {
 		.map((tag) => tag.slice(1));
 }
 
-/** One figures file, or what is wrong with it. */
-function readFigures(file: string): ReleaseFigures | string {
+/** Each version `releasedVersions` lists, with its figures file as its tag holds it. */
+export function taggedFigures(
+	repo: string,
+): { version: string; text?: string }[] {
+	return releasedVersions(repo).map((version) => {
+		const p = Bun.spawnSync(
+			["git", "show", `v${version}:eval/releases/${version}.json`],
+			{ cwd: repo },
+		);
+		return p.exitCode ? { version } : { version, text: p.stdout.toString() };
+	});
+}
+
+/** The figures in `text`, or what is wrong with them, naming where it was read from. */
+function parseFigures(text: string, from: string): ReleaseFigures | string {
 	let f: Record<string, unknown>;
 	try {
-		f = JSON.parse(readFileSync(file, "utf8"));
+		f = JSON.parse(text);
 	} catch (e) {
-		return `${file} does not parse: ${(e as Error).message}`;
+		return `${from} does not parse: ${(e as Error).message}`;
 	}
 	for (const field of ["version", "sha", "suite"])
-		if (typeof f?.[field] !== "string") return `${file}: ${field} is no string`;
+		if (typeof f?.[field] !== "string") return `${from}: ${field} is no string`;
 	for (const field of ["passRate", "tokens"])
-		if (!Number.isFinite(f[field])) return `${file}: ${field} is no number`;
+		if (!Number.isFinite(f[field])) return `${from}: ${field} is no number`;
 	return f as unknown as ReleaseFigures;
 }
 
@@ -161,8 +181,8 @@ function readFigures(file: string): ReleaseFigures | string {
  * not complete figures fails it. Before any release has figures there is nothing to hold
  * it to; after that, a release without its own fails. With `everRecorded`, an empty `dir`
  * fails when figures were recorded elsewhere. With `measured`, so does a release whose
- * figures are not of the code being released. With `released`, it is compared only with
- * the versions listed there.
+ * figures are not of the code being released. With `tagged`, the earlier releases and
+ * their figures are the ones it lists, not those in `dir`.
  */
 export function checkRelease(
 	dir: string,
@@ -170,12 +190,15 @@ export function checkRelease(
 	margin?: { tokens?: number },
 	measured?: (sha: string) => boolean,
 	everRecorded?: () => boolean,
-	released?: string[],
+	tagged?: () => { version: string; text?: string }[],
 ): { ok: boolean; reasons: string[]; note?: string } {
 	const read = existsSync(dir)
 		? readdirSync(dir)
 				.filter((f) => f.endsWith(".json"))
-				.map((f) => readFigures(join(dir, f)))
+				.map((f) => {
+					const file = join(dir, f);
+					return parseFigures(readFileSync(file, "utf8"), file);
+				})
 		: [];
 	const bad = read.filter((f) => typeof f === "string");
 	if (bad.length) return { ok: false, reasons: bad };
@@ -188,13 +211,6 @@ export function checkRelease(
 			],
 		};
 	const current = all.find((f) => f.version === version);
-	const earlier = all
-		.filter(
-			(f) =>
-				Bun.semver.order(f.version, version) < 0 &&
-				(released?.includes(f.version) ?? true),
-		)
-		.sort((a, b) => Bun.semver.order(b.version, a.version));
 	if (!current)
 		return all.length
 			? {
@@ -215,6 +231,22 @@ export function checkRelease(
 				`the figures for ${version} are of ${current.sha}, not of this code: only eval/releases may change after the measured commit`,
 			],
 		};
+	const before = (v: string) => Bun.semver.order(v, version) < 0;
+	// A tag's own copy: the one in `dir` may have been edited since.
+	const published = tagged?.().flatMap((t) => {
+		if (t.text === undefined || !before(t.version)) return [];
+		const f = parseFigures(
+			t.text,
+			`v${t.version}:eval/releases/${t.version}.json`,
+		);
+		return [typeof f === "string" ? f : { ...f, version: t.version }];
+	});
+	const broken = published?.filter((f) => typeof f === "string");
+	if (broken?.length) return { ok: false, reasons: broken };
+	const earlier = (
+		published?.filter((f) => typeof f !== "string") ??
+		all.filter((f) => before(f.version))
+	).sort((a, b) => Bun.semver.order(b.version, a.version));
 	// Another suite's figures measure something else.
 	const last = earlier.find((f) => f.suite === current.suite);
 	if (!last)
@@ -239,16 +271,28 @@ if (import.meta.main) {
 	const version = flag("--version");
 	const file = rest[0];
 	const sha = flag("--sha");
+	const usage =
+		"usage: release.ts record <suite.json> --version V --sha S | release.ts check --version V [--token-margin 0.1]";
 	if (cmd === "check" && version) {
-		const margin = flag("--token-margin");
+		let margin: { tokens: number } | undefined;
+		if (rest.includes("--token-margin")) {
+			const given = flag("--token-margin");
+			// Number("") is 0, so a blank value is told apart first.
+			const tokens = given?.trim() ? Number(given) : Number.NaN;
+			if (!isMargin(tokens)) {
+				console.error(`${usage}\nbad --token-margin: ${given ?? "(no value)"}`);
+				process.exit(1);
+			}
+			margin = { tokens };
+		}
 		const repo = join(import.meta.dir, "../..");
 		const r = checkRelease(
 			dir,
 			version,
-			margin ? { tokens: Number(margin) } : undefined,
+			margin,
 			(measured) => measuredAtHead(repo, measured),
 			() => figuresEverRecorded(repo),
-			releasedVersions(repo),
+			() => taggedFigures(repo),
 		);
 		if (r.note) console.log(r.note);
 		for (const reason of r.reasons) console.error(reason);
@@ -266,9 +310,7 @@ if (import.meta.main) {
 		writeFileSync(out, `${JSON.stringify(figures, null, "\t")}\n`);
 		console.log(out);
 	} else {
-		console.error(
-			"usage: release.ts record <suite.json> --version V --sha S | release.ts check --version V [--token-margin 0.1]",
-		);
+		console.error(usage);
 		process.exit(1);
 	}
 }

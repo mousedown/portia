@@ -27,7 +27,7 @@ const save = (file: string, r: RunResult) =>
 	writeFileSync(file, `${JSON.stringify(r, null, "\t")}\n`);
 
 /** Takes the lock file beside a result: what releases it, or nothing while it is held. */
-function lockResult(file: string): (() => void) | undefined {
+export function lockResult(file: string): (() => void) | undefined {
 	const lock = `${file}.lock`;
 	let held: number;
 	try {
