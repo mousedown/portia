@@ -173,7 +173,8 @@ const gateText = (r: RunRow) => JSON.stringify(r.data ?? {});
  * What was found after the child review passed each landed child in the run at `dir`:
  * outside review comments on the epic PR, epic gate failures that name its files, and
  * fixes or reverts touching them soon after it landed. Recorded in the run directory;
- * gathering again replaces the record rather than adding to it.
+ * gathering again adds only what is new, and a source that cannot be read this time
+ * leaves what it said before.
  */
 export async function collectMisses(
 	dir: string,
@@ -197,7 +198,7 @@ export async function collectMisses(
 	const failures = rows.filter(
 		(r) => r.stage === "epic" && r.status === "fail",
 	);
-	const misses = new Map<string, Miss>();
+	const misses = new Map(readMisses(dir).map((m) => [missKey(m), m]));
 	const add = (m: Miss) => misses.set(missKey(m), m);
 	for (const child of landed.keys()) {
 		const review = passed.filter((r) => r.child === child).at(-1);
@@ -213,6 +214,9 @@ export async function collectMisses(
 					new Date(at),
 					new Date(Math.min(now, at + FOLLOW_UP_DAYS * 86_400_000)),
 					o.cwd,
+				).then((all) =>
+					// The epic's own squash merge is the change itself, not a follow-up to it.
+					all.filter((f) => !f.subject.endsWith(`(#${epicPr})`)),
 				);
 		for (const file of files) {
 			for (const c of comments)
@@ -252,6 +256,16 @@ export async function collectMisses(
 		`${JSON.stringify({ ...(repo ? { repo } : {}), misses: found })}\n`,
 	);
 	return found;
+}
+
+/** Collects every run of `repo` that has landed a child; another repository's runs are left alone. */
+export async function collectRepoMisses(
+	runs: { dir: string; rows: RunRow[] }[],
+	o: { repo: string; exec: Exec; cwd?: string; now?: number },
+): Promise<void> {
+	for (const r of runs)
+		if (repoOf(r.dir) === o.repo && r.rows.some((x) => x.stage === "landed"))
+			await collectMisses(r.dir, o);
 }
 
 function firstStep(r: RunRow): string {

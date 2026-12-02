@@ -1,16 +1,27 @@
+import { realExec } from "../../core/exec";
 import { EXIT, PortiaProblem } from "../../core/exit";
 import { checkRunOwner } from "../../core/rundir";
 import { listRuns } from "../../core/runs";
 import { fileFilings, isFinished, planFilings } from "../../insights/file";
+import { collectRepoMisses, reviewBrief } from "../../insights/misses";
 import { insights, renderInsights } from "../../insights/report";
 import { cliContext } from "../context";
 import type { Command } from "../main";
 
 const USAGE =
-	"usage: portia insights [KEY...] [--since <date>] [--json] [--detailed] [--file]";
+	"usage: portia insights [KEY...] [--since <date>] [--json] [--detailed] [--file] | --review-brief";
 
 /** Rework and failure across runs; a run counts when its first row is at or after --since. */
 export const insightsCommand: Command = async (args, io) => {
+	if (args.includes("--review-brief")) {
+		if (args.length > 1) throw new PortiaProblem(USAGE);
+		const { profile } = await cliContext();
+		const brief = profile.insights.reviewMisses
+			? reviewBrief(profile.repo)
+			: "";
+		if (brief) io.out(brief);
+		return EXIT.OK;
+	}
 	const keys: string[] = [];
 	let since: number | undefined;
 	for (let i = 0; i < args.length; i++) {
@@ -58,6 +69,12 @@ export const insightsCommand: Command = async (args, io) => {
 		);
 		return EXIT.OK;
 	}
+	if (ctx?.profile.insights.reviewMisses)
+		await collectRepoMisses(runs, {
+			repo: ctx.profile.repo,
+			exec: realExec,
+			cwd: ctx.repoRoot,
+		});
 	const report = insights(runs, args.includes("--detailed"), globs);
 	io.out(
 		args.includes("--json") ? JSON.stringify(report) : renderInsights(report),
