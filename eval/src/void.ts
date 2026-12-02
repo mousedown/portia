@@ -1,4 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	openSync,
+	readFileSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Exec } from "./arms/claude";
 import { resultsDir } from "./run";
@@ -47,6 +54,7 @@ export function voidRun(o: Target & { reason: string; now?: Date }): RunResult {
 /**
  * Files a void run's issue in `repo` and records its URL on the void. A run with one
  * recorded is not filed again, so a filing that failed is retried by the next call.
+ * A lock file beside the result lets one call file at a time; the others return nothing.
  */
 export async function fileIssueOnce(
 	o: Target,
@@ -54,9 +62,22 @@ export async function fileIssueOnce(
 	exec: Exec,
 ): Promise<string | undefined> {
 	const file = resultFile(o);
-	const r: RunResult = JSON.parse(readFileSync(file, "utf8"));
-	if (!r.void || r.void.issue) return;
-	const issue = await fileVoidIssue(r, repo, exec);
-	save(file, { ...r, void: { ...r.void, issue } });
-	return issue;
+	const lock = `${file}.lock`;
+	let held: number;
+	try {
+		held = openSync(lock, "wx");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "EEXIST") return;
+		throw e;
+	}
+	try {
+		const r: RunResult = JSON.parse(readFileSync(file, "utf8"));
+		if (!r.void || r.void.issue) return;
+		const issue = await fileVoidIssue(r, repo, exec);
+		save(file, { ...r, void: { ...r.void, issue } });
+		return issue;
+	} finally {
+		closeSync(held);
+		unlinkSync(lock);
+	}
 }

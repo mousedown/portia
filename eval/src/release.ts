@@ -127,22 +127,61 @@ export function measuredAtHead(repo: string, sha: string): boolean {
 	);
 }
 
+/** Whether any commit on any ref of `repo` holds release figures. */
+export function figuresEverRecorded(repo: string): boolean {
+	const p = Bun.spawnSync(
+		["git", "log", "--all", "-1", "--format=%H", "--", "eval/releases/*.json"],
+		{ cwd: repo },
+	);
+	if (p.exitCode)
+		throw new Error(`could not look for release figures: ${p.stderr}`);
+	return !!p.stdout.toString().trim();
+}
+
+/** One figures file, or what is wrong with it. */
+function readFigures(file: string): ReleaseFigures | string {
+	let f: Record<string, unknown>;
+	try {
+		f = JSON.parse(readFileSync(file, "utf8"));
+	} catch (e) {
+		return `${file} does not parse: ${(e as Error).message}`;
+	}
+	for (const field of ["version", "sha", "suite"])
+		if (typeof f?.[field] !== "string") return `${file}: ${field} is no string`;
+	for (const field of ["passRate", "tokens"])
+		if (!Number.isFinite(f[field])) return `${file}: ${field} is no number`;
+	return f as unknown as ReleaseFigures;
+}
+
 /**
- * Whether `version` may be released, from the figures in `dir`. Before any release has
- * figures there is nothing to hold it to; after that, a release without its own fails.
- * With `measured`, so does one whose figures are not of the code being released.
+ * Whether `version` may be released, from the figures in `dir`; any file there that is
+ * not complete figures fails it. Before any release has figures there is nothing to hold
+ * it to; after that, a release without its own fails. With `everRecorded`, an empty `dir`
+ * fails when figures were recorded elsewhere. With `measured`, so does a release whose
+ * figures are not of the code being released.
  */
 export function checkRelease(
 	dir: string,
 	version: string,
 	margin?: { tokens?: number },
 	measured?: (sha: string) => boolean,
+	everRecorded?: () => boolean,
 ): { ok: boolean; reasons: string[]; note?: string } {
-	const all: ReleaseFigures[] = existsSync(dir)
+	const read = existsSync(dir)
 		? readdirSync(dir)
 				.filter((f) => f.endsWith(".json"))
-				.map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")))
+				.map((f) => readFigures(join(dir, f)))
 		: [];
+	const bad = read.filter((f) => typeof f === "string");
+	if (bad.length) return { ok: false, reasons: bad };
+	const all = read.filter((f) => typeof f !== "string");
+	if (!all.length && everRecorded?.())
+		return {
+			ok: false,
+			reasons: [
+				`release figures have been recorded, but are missing from this checkout: ${dir} holds none`,
+			],
+		};
 	const current = all.find((f) => f.version === version);
 	const earlier = all
 		.filter((f) => compare(f.version, version) < 0)
@@ -193,11 +232,13 @@ if (import.meta.main) {
 	const sha = flag("--sha");
 	if (cmd === "check" && version) {
 		const margin = flag("--token-margin");
+		const repo = join(import.meta.dir, "../..");
 		const r = checkRelease(
 			dir,
 			version,
 			margin ? { tokens: Number(margin) } : undefined,
-			(measured) => measuredAtHead(join(import.meta.dir, "../.."), measured),
+			(measured) => measuredAtHead(repo, measured),
+			() => figuresEverRecorded(repo),
 		);
 		if (r.note) console.log(r.note);
 		for (const reason of r.reasons) console.error(reason);

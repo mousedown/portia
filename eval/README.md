@@ -24,7 +24,7 @@ bun run eval arms                                                   # what can b
 bun run eval preflight suites/v1/suite.json --arm portia --epic ACME-400   # setup, login, push and tracker checked for cents, before a paid run
 bun run eval run suites/v1/suite.json --arm portia --epic ACME-400   # the first head-to-head: 4 tickets, one repeat
 bun run eval run suites/v1/suite.json --arm claude-orchestrated --epic ACME-400
-bun run eval run suites/v1/suite.json --arm portia --epic ACME-500 --repeat 3   # the full 8-ticket epic
+bun run eval run suites/v1/suite.json --arm portia --epic ACME-500   # the full 8-ticket epic, one run per reset
 bun run eval run suites/v1/suite.json --arm claude-serial --epic ACME-500
 bun run eval run suites/v1/suite.json --arm claude-parallel --epic ACME-500
 bun run eval run suites/v1/suite.json --arm claude-workflow --epic ACME-500
@@ -34,7 +34,7 @@ bun run eval compare suites/v1/suite.json --before <sha> --after <sha>  # one ar
 bun run eval rescore suites/v1/suite.json --arm portia --epic ACME-400 --n 2  # score a saved run again, nothing run
 bun run eval reset suites/v1/suite.json --epic ACME-400 --yes      # the tracker as filed, before a repeat
 bun run eval void suites/v1/suite.json --arm portia --epic ACME-400 --n 5 --reason "session cut off at 10 min"  # a run the harness broke
-bun run eval run suites/v1/suite.json --arm portia --epic ACME-500 --repeat 3 --stop-if-worse
+bun run eval run suites/v1/suite.json --arm portia --epic ACME-500 --stop-if-worse
 bun run eval queue suites/v1/suite.json --arm claude-serial --epic ACME-500 --repeat 3
 bun run eval queue                                                  # what is waiting
 bun run eval drain                                                  # run it, within the ceiling
@@ -80,8 +80,10 @@ says how many it left out. A rescore keeps the void.
 
 With `EVAL_ISSUE_REPO=owner/repo` set, voiding a run also files an issue there with the reason
 and the end of the run's `eval.log`, and records the issue's URL on the void, so it is filed
-once; if filing fails, the same `eval void` command tries again. While one run in ten or more
-is void, `eval report` marks the suite not counted.
+once; if filing fails, the same `eval void` command tries again. One command files at a time,
+holding `<n>.json.lock` beside the result: one killed while filing leaves that file, to be
+deleted by hand. While one run in ten or more is void, `eval report` marks the suite not
+counted.
 
 ## Releases
 
@@ -100,7 +102,9 @@ The release workflow runs `release.ts check`, which compares it with the latest 
 release on the same suite and fails when the pass rate is lower or tokens are more than 10%
 higher (`--token-margin`). It also fails when the tagged commit does not descend from the
 measured one, or differs from it outside `eval/releases/`. Once any release has figures, a
-release without its own fails, a backport included.
+release without its own fails, a backport included. It also fails on a figures file that does
+not parse or lacks a field, and on a checkout with no figures when a commit on any ref has
+some.
 
 ### When `record` refuses for void runs
 
@@ -124,12 +128,12 @@ bun src/release.ts record $suite --version X.Y.Z --sha <new commit>
 
 If the fix was outside the repository, add counted `portia` runs on the same commit until voids
 are under one in ten: more than nine counted runs for each void. For one void that is five per
-epic; for two, ten.
+epic; for two, ten. The loop tops up one run at a time, from whatever each epic has counted.
 
 ```sh
 suite=suites/v1/suite.json
 for epic in ACME-400 ACME-500; do
-  for k in 4 5; do
+  for k in 1 2 3 4 5; do
     bun src/cli.ts reset $suite --epic $epic --yes
     bun src/cli.ts run $suite --arm portia --epic $epic --repeat $k
   done
@@ -164,7 +168,7 @@ for epic in ACME-400 ACME-500; do
   for arm in claude-serial claude-orchestrated claude-parallel claude-workflow bernstein; do
     bun src/cli.ts run $suite --arm $arm --epic $epic --repeat 3
   done
-  # One repeat at a time: each Portia run needs the tracker reset first.
+  # Each invocation adds at most one Portia run, so reset and top up one repeat at a time.
   for k in 1 2 3; do
     bun src/cli.ts reset $suite --epic $epic --yes
     bun src/cli.ts run $suite --arm portia --epic $epic --repeat $k
@@ -188,7 +192,9 @@ publish step filed them (the body from `tickets/<KEY>.md`), reopens them, remove
 labels and the blockers between them, closes the open pull requests from the epic's branches,
 deletes those branches, and removes the worktrees the run left under the profile's
 `worktreesDir`. Never `main` or `reference/*`. It prints what it would do; `--yes` does it.
-`eval run` refuses a `portia` run while any of the epic's issues still has a plan block.
+`eval run` checks this before every new `portia` repeat and refuses it while any of the
+epic's issues still has a plan block. So each invocation adds at most one `portia` run:
+`--repeat N` reuses what is counted, runs one, and refuses the next until the tracker is reset.
 
 Every result records which Portia it ran on (the commit of the checkout the `portia` binary
 is linked from, or `PORTIA_CHECKOUT`) and which Claude Code. `eval compare` puts the same arm
@@ -216,13 +222,14 @@ The eval runs on one Claude subscription (#16), so `src/budget.ts` guards it:
 - **Cached results.** A result is keyed by (arm, arm version, model, suite version, epic). A
   competitor's version is its `version` in the harness plus the Claude Code it ran on; Portia's
   is its checkout's commit, and a dirty checkout has none. `--repeat N` counts results already
-  under the key, so a second run reuses them and spends nothing; `--fresh` runs N new ones.
+  under the key, so a second run reuses them and spends nothing; `--fresh` runs N new ones
+  (`portia`: one per tracker reset, see "Between runs").
 - **Stop early.** With `--stop-if-worse`, the first new repeat is held against the arm's latest
   other version on the same epic. Below that baseline's worst run on hidden scenarios passed, or
   above its worst on rework share of tokens, and the other repeats are dropped.
 - **Off-peak queue.** `eval queue` adds a run to `results/queue.json` or lists what is waiting;
-  `eval drain` runs the queue one item at a time and stops at the first the ceiling refuses,
-  for a scheduled overnight job.
+  `eval drain` runs the queue one item at a time and stops at the first that is refused (the
+  ceiling, or a `portia` tracker still planned), for a scheduled overnight job.
 - `eval report` ends with tokens per week and per iteration (`--iteration` on `run` and
   `queue`), and `eval changelog` prints the tokens line for an iteration's entry.
 

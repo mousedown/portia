@@ -1,9 +1,16 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	checkRelease,
+	figuresEverRecorded,
 	figuresFor,
 	measuredAtHead,
 	releaseCheck,
@@ -94,6 +101,33 @@ describe("checkRelease", () => {
 		expect(checkRelease(releases({ "0.2.0": [1, 1] }), "0.1.1").ok).toBe(false);
 	});
 
+	it("fails on a figures file that lacks a field, naming both", () => {
+		const dir = releases({ "0.2.0": [1, 100] });
+		writeFileSync(
+			join(dir, "0.1.0.json"),
+			JSON.stringify({ version: "0.1.0", suite: "v1", sha: "a", passRate: 1 }),
+		);
+		const r = checkRelease(dir, "0.2.0");
+		expect(r.ok).toBe(false);
+		expect(r.reasons.join()).toContain("0.1.0.json: tokens");
+	});
+
+	it("fails on a figures file that does not parse, though it is the only one", () => {
+		const dir = releases({});
+		writeFileSync(join(dir, "0.1.0.json"), "{");
+		const r = checkRelease(dir, "0.2.0");
+		expect(r.ok).toBe(false);
+		expect(r.reasons.join()).toContain("0.1.0.json does not parse");
+	});
+
+	it("passes an empty checkout only when no figures were ever recorded", () => {
+		const check = (ever: boolean) =>
+			checkRelease(releases({}), "0.2.0", undefined, undefined, () => ever);
+		expect(check(false).ok).toBe(true);
+		expect(check(true).ok).toBe(false);
+		expect(check(true).reasons.join()).toContain("missing from this checkout");
+	});
+
 	it("holds the figures to the code being released", () => {
 		const repo = mkdtempSync(join(tmpdir(), "eval-repo-"));
 		const git = (...args: string[]) => {
@@ -121,6 +155,7 @@ describe("checkRelease", () => {
 		};
 		git("init", "-q");
 		const sha = commit("code.ts");
+		expect(figuresEverRecorded(repo)).toBe(false);
 		mkdirSync(join(repo, "eval/releases"), { recursive: true });
 		const figures = releases({ "0.1.0": [1, 100] });
 		const check = () =>
@@ -135,6 +170,8 @@ describe("checkRelease", () => {
 
 		// A commit that is not an ancestor, though it differs in nothing else.
 		git("checkout", "-q", sha);
+		// The figures are on another ref than the one checked out.
+		expect(figuresEverRecorded(repo)).toBe(true);
 		expect(measuredAtHead(repo, later)).toBe(false);
 	});
 });
@@ -201,6 +238,36 @@ describe("voids", () => {
 			JSON.parse(readFileSync(join(dir, "1.json"), "utf8")).void,
 		).toMatchObject({ reason: "crash, again", issue: "https://x/1" });
 		expect(loadResults(root, "v1")).toHaveLength(1);
+	});
+
+	it("are filed once by two calls at the same time", async () => {
+		const root = mkdtempSync(join(tmpdir(), "eval-race-"));
+		const dir = resultsDir(root, "v1", "portia", "ACME-400");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "1.json"),
+			JSON.stringify(run("ACME-400", 1, true)),
+		);
+		const target = {
+			root,
+			suite: "v1",
+			arm: "portia",
+			epic: "ACME-400",
+			n: 1,
+		};
+		let calls = 0;
+		const exec = async () => {
+			calls++;
+			await Bun.sleep(10);
+			return { exitCode: 0, stdout: "https://x/1\n", stderr: "" };
+		};
+		const filed = await Promise.all([
+			fileIssueOnce(target, "o/r", exec),
+			fileIssueOnce(target, "o/r", exec),
+		]);
+		expect(calls).toBe(1);
+		expect(filed).toEqual(["https://x/1", undefined]);
+		expect(readdirSync(dir)).toEqual(["1.json"]);
 	});
 
 	it("file an issue with the run's log", async () => {

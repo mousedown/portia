@@ -144,8 +144,9 @@ if (cmd === "arms") {
 		);
 	}
 } else if (cmd === "drain") {
-	// One queued run at a time, oldest first. The first one the ceiling refuses stays at
-	// the head of the queue, with the rest behind it, for the next scheduled drain.
+	// One queued run at a time, oldest first. The first one refused (the ceiling, or a
+	// planned tracker) stays at the head of the queue, with the rest behind it, for the next
+	// scheduled drain.
 	const queue = readQueue(root);
 	while (queue.length) {
 		const q = queue[0];
