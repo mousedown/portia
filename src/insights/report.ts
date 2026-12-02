@@ -15,6 +15,7 @@ import {
 	firstFailingStep,
 	wastedAttempts,
 } from "./classify";
+import { type KindTotal, missesByKind, readMisses, repoOf } from "./misses";
 
 export interface EpicGateFailure {
 	step: string;
@@ -90,6 +91,8 @@ export interface Insights {
 	totals: Totals;
 	causes: CauseTotal[];
 	parks: ParkTotal[];
+	/** What got past the child review, by kind per repository; absent when none is recorded. */
+	misses?: { repo: string; kinds: KindTotal[] }[];
 	detail?: Detail;
 }
 
@@ -257,10 +260,20 @@ export function insights(
 			children,
 		})),
 	};
+	const recorded = runs.flatMap((r) => {
+		const found = readMisses(r.dir);
+		const repo = repoOf(r.dir);
+		return repo && found.length ? [{ run: r.key, repo, misses: found }] : [];
+	});
+	const misses = [...missesByKind(recorded)].map(([repo, kinds]) => ({
+		repo,
+		kinds,
+	}));
 	return {
 		totals,
 		causes: rankCauses(wasted),
 		parks: parkTotals(wasted),
+		...(misses.length ? { misses } : {}),
 		...(detailed
 			? {
 					detail: {
@@ -327,6 +340,11 @@ export function renderInsights(r: Insights): string {
 	if (!t.epicGate.length) lines.push("  no failures");
 	for (const e of t.epicGate)
 		lines.push(`  failed at ${e.step}, covering ${e.children} child(ren)`);
+	for (const m of r.misses ?? []) {
+		lines.push("", `Missed by the child review: ${m.repo}`);
+		for (const k of m.kinds)
+			lines.push(`  ${k.kind} — ${k.count} miss(es), ${k.epics} epic(s)`);
+	}
 	lines.push(
 		"",
 		"Where caught",
