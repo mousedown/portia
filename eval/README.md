@@ -101,11 +101,12 @@ Every release is measured before it is tagged, from `eval/`:
    commit, so land it without squashing or rebasing that commit away.
 
 The release workflow runs `release.ts check`, which compares it with the latest earlier
-release on the same suite that has a `v*` tag in the history of `HEAD`, reading that
-release's figures as its tag holds them. It fails when the pass rate is lower or tokens are
-more than 10% higher (`--token-margin`, a number of 0 or more), and on tagged figures that
-do not parse or lack a field. It also fails when
-the tagged commit does not descend from the measured one, or differs from it outside
+release on the same suite that has a `v*` tag in the history of `HEAD` and a GitHub release
+for that tag (a tag whose check failed has none), reading that release's figures as its tag
+holds them. It fails when `gh release view` cannot say whether a tag has one, when the pass
+rate is lower or tokens are more than 10% higher (`--token-margin`, a number of 0 or more),
+and on tagged figures that do not parse or lack a field. It also fails when the tagged
+commit does not descend from the measured one, or differs from it outside
 `eval/releases/`. Once any release has figures, a release without its own fails, a backport
 included. It also fails on a figures file that does not parse or lacks a field, and on a
 checkout with no figures when a commit on any ref has some.

@@ -78,16 +78,23 @@ export function voidRun(o: Target & { reason: string; now?: Date }): RunResult {
 /**
  * Files a void run's issue in `repo` and records its URL on the void. A run with one
  * recorded is not filed again, so a filing that failed is retried by the next call.
- * A lock file beside the result lets one call file at a time; the others return nothing.
+ * A lock file beside the result lets one call file at a time; the others say so to `log`
+ * and return nothing.
  */
 export async function fileIssueOnce(
 	o: Target,
 	repo: string,
 	exec: Exec,
+	log: (message: string) => void = console.error,
 ): Promise<string | undefined> {
 	const file = resultFile(o);
 	const release = lockResult(file);
-	if (!release) return;
+	if (!release) {
+		log(
+			`no issue filed: another call holds ${file}.lock and may be filing it; if none is running, delete the lock and void the run again`,
+		);
+		return;
+	}
 	try {
 		const r: RunResult = JSON.parse(readFileSync(file, "utf8"));
 		if (!r.void || r.void.issue) return;

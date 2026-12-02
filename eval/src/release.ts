@@ -148,17 +148,50 @@ export function releasedVersions(repo: string): string[] {
 		.map((tag) => tag.slice(1));
 }
 
-/** Each version `releasedVersions` lists, with its figures file as its tag holds it. */
+type ViewRelease = (
+	tag: string,
+	repo: string,
+) => { exitCode: number; stderr: string };
+
+const ghReleaseView: ViewRelease = (tag, repo) => {
+	const p = Bun.spawnSync(["gh", "release", "view", tag, "--json", "tagName"], {
+		cwd: repo,
+	});
+	return { exitCode: p.exitCode, stderr: p.stderr.toString() };
+};
+
+/**
+ * Whether `version`'s tag has a GitHub release: a tag whose release check failed has none.
+ * Throws when `gh` fails for any other reason, as skipping a release would lower the bar.
+ */
+export function releasePublished(
+	repo: string,
+	version: string,
+	view: ViewRelease = ghReleaseView,
+): boolean {
+	const r = view(`v${version}`, repo);
+	if (!r.exitCode) return true;
+	if (r.stderr.includes("release not found")) return false;
+	throw new Error(`could not look for the release of v${version}: ${r.stderr}`);
+}
+
+/**
+ * Each version `releasedVersions` lists and `published` accepts, with its figures file as
+ * its tag holds it.
+ */
 export function taggedFigures(
 	repo: string,
+	published: (version: string) => boolean = () => true,
 ): { version: string; text?: string }[] {
-	return releasedVersions(repo).map((version) => {
-		const p = Bun.spawnSync(
-			["git", "show", `v${version}:eval/releases/${version}.json`],
-			{ cwd: repo },
-		);
-		return p.exitCode ? { version } : { version, text: p.stdout.toString() };
-	});
+	return releasedVersions(repo)
+		.filter(published)
+		.map((version) => {
+			const p = Bun.spawnSync(
+				["git", "show", `v${version}:eval/releases/${version}.json`],
+				{ cwd: repo },
+			);
+			return p.exitCode ? { version } : { version, text: p.stdout.toString() };
+		});
 }
 
 /** The figures in `text`, or what is wrong with them, naming where it was read from. */
@@ -292,7 +325,7 @@ if (import.meta.main) {
 			margin,
 			(measured) => measuredAtHead(repo, measured),
 			() => figuresEverRecorded(repo),
-			() => taggedFigures(repo),
+			() => taggedFigures(repo, (v) => releasePublished(repo, v)),
 		);
 		if (r.note) console.log(r.note);
 		for (const reason of r.reasons) console.error(reason);

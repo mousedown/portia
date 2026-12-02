@@ -15,6 +15,7 @@ import {
 	measuredAtHead,
 	releaseCheck,
 	releasedVersions,
+	releasePublished,
 	taggedFigures,
 } from "../src/release";
 import { aggregate, loadResults, markdown } from "../src/report";
@@ -279,6 +280,66 @@ describe("checkRelease", () => {
 	});
 });
 
+describe("a tag whose release was never published", () => {
+	it("does not lower the bar: v3 is compared with v1, not the rejected v2", () => {
+		const repo = mkdtempSync(join(tmpdir(), "eval-rejected-"));
+		const git = (...args: string[]) => {
+			const p = Bun.spawnSync(
+				[
+					"git",
+					"-c",
+					"user.name=t",
+					"-c",
+					"user.email=t@example.com",
+					"-c",
+					"commit.gpgsign=false",
+					...args,
+				],
+				{ cwd: repo },
+			);
+			expect(p.exitCode).toBe(0);
+		};
+		git("init", "-q");
+		mkdirSync(join(repo, "eval/releases"), { recursive: true });
+		const dir = releases({
+			"1.0.0": [1, 100],
+			"2.0.0": [0.5, 100],
+			"3.0.0": [0.75, 100],
+		});
+		for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+			writeFileSync(
+				join(repo, `eval/releases/${v}.json`),
+				readFileSync(join(dir, `${v}.json`)),
+			);
+			git("add", "-A");
+			git("commit", "-qm", v);
+			git("tag", `v${v}`);
+		}
+		const published = (v: string) =>
+			releasePublished(repo, v, () =>
+				v === "1.0.0"
+					? { exitCode: 0, stderr: "" }
+					: { exitCode: 1, stderr: "release not found\n" },
+			);
+		const r = checkRelease(dir, "3.0.0", undefined, undefined, undefined, () =>
+			taggedFigures(repo, published),
+		);
+		expect(r).toMatchObject({ ok: false, note: "compared with 1.0.0" });
+		expect(r.reasons.join()).toContain("pass rate fell from 100.0%");
+	});
+
+	it("is not assumed when gh cannot say", () => {
+		const asked: string[] = [];
+		expect(() =>
+			releasePublished(".", "1.0.0", (tag) => {
+				asked.push(tag);
+				return { exitCode: 4, stderr: "HTTP 401: Bad credentials" };
+			}),
+		).toThrow("Bad credentials");
+		expect(asked).toEqual(["v1.0.0"]);
+	});
+});
+
 describe("figuresFor", () => {
 	it("is the mean of the epics' means", () => {
 		expect(figuresFor(all, suite, "abc")).toEqual({
@@ -364,10 +425,15 @@ describe("voids", () => {
 			await Bun.sleep(10);
 			return { exitCode: 0, stdout: "https://x/1\n", stderr: "" };
 		};
+		const said: string[] = [];
+		const log = (m: string) => said.push(m);
 		const filed = await Promise.all([
-			fileIssueOnce(target, "o/r", exec),
-			fileIssueOnce(target, "o/r", exec),
+			fileIssueOnce(target, "o/r", exec, log),
+			fileIssueOnce(target, "o/r", exec, log),
 		]);
+		expect(said).toHaveLength(1);
+		expect(said[0]).toContain("no issue filed: another call");
+		expect(said[0]).toContain(join(dir, "1.json.lock"));
 		expect(calls).toBe(1);
 		expect(filed).toEqual(["https://x/1", undefined]);
 		expect(readdirSync(dir)).toEqual(["1.json"]);

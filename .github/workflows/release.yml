@@ -36,6 +36,10 @@ jobs:
           check "$(jq -r '.plugins[0].version' .claude-plugin/marketplace.json)" .claude-plugin/marketplace.json
       - name: Eval no worse than the last release
         run: bun eval/src/release.ts check --version "${GITHUB_REF_NAME#v}"
+        env:
+          # It compares only with a tag that has a GitHub release.
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       - run: bunx playwright install --with-deps chromium
       - run: bun run typecheck
       - run: bun run lint
