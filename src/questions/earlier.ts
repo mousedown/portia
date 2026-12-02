@@ -1,0 +1,205 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { RUN_REPO_FILE, repoOfMark } from "../core/run-repo";
+import { portiaHome } from "../core/rundir";
+import { readRows } from "../core/runlog";
+import type { RunRow } from "../core/types";
+import { readQuestions } from "./questions";
+
+/** One question a worker asked, with its suggested answers and the one it recommends. */
+export interface Asked {
+	question: string;
+	options?: string[];
+	recommended?: number;
+}
+
+/** An answer a person gave, and where: the run, and the child that asked when one did. */
+export interface KnownAnswer {
+	question: string;
+	answer: string;
+	run: string;
+	child?: string;
+	at?: string;
+}
+
+/** An earlier answer taken for a question: the question asked now, and the answer's source. */
+export interface RuleAnswer {
+	question: string;
+	answer: string;
+	source: KnownAnswer;
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+/** A question as compared: case, spacing and closing punctuation do not make it another. */
+export const sameQuestion = (q: string) =>
+	q
+		.toLowerCase()
+		.replace(/\s+/g, " ")
+		.replace(/[\s?.!:;,]+$/, "")
+		.trim();
+
+/**
+ * The answers a person recorded in the run in `dir`: to its children's parked questions,
+ * and to the questions asked before the run started. Scripted and default answers are no
+ * one's word, and an answer taken by rule is only a copy of one, so neither counts.
+ */
+export function answersIn(dir: string, rows?: RunRow[]): KnownAnswer[] {
+	const run = basename(dir);
+	const parked = (rows ?? readRows(dir).rows).flatMap((r) => {
+		if (
+			r.stage !== "decision" ||
+			r.data?.kind !== "parked" ||
+			r.data?.by !== "person"
+		)
+			return [];
+		const question = str(r.data.question) || str(r.data.why);
+		const answer = str(r.data.answer).trim();
+		return question && answer
+			? [{ question, answer, run, child: r.child, at: r.at }]
+			: [];
+	});
+	const asked = (readQuestions(dir) ?? []).flatMap((q) =>
+		q.answer
+			? [
+					{
+						question: q.question,
+						answer: q.answer,
+						run,
+						...(q.child ? { child: q.child } : {}),
+					},
+				]
+			: [],
+	);
+	return [...parked, ...asked];
+}
+
+function repoOfRun(dir: string): string | undefined {
+	try {
+		return repoOfMark(
+			JSON.parse(readFileSync(join(dir, RUN_REPO_FILE), "utf8")),
+		);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Every answer a person gave that a question in the run in `dir` may take: the run's own
+ * first, then those of every other run of the same repository, latest first. Runs whose
+ * repository is unknown are never read, so one repository's answers never reach another's.
+ */
+export function knownAnswers(
+	dir: string,
+	o: {
+		rows?: RunRow[];
+		home?: string;
+		/** A child whose own answers in this run are left out: they did not settle it. */
+		except?: string;
+	} = {},
+): KnownAnswer[] {
+	const own = answersIn(dir, o.rows).filter(
+		(a) => !o.except || a.child !== o.except,
+	);
+	const repo = repoOfRun(dir);
+	const runs = join(o.home ?? portiaHome(), "runs");
+	if (!repo || !existsSync(runs)) return own.reverse();
+	const others = readdirSync(runs)
+		.map((name) => join(runs, name))
+		.filter((d) => basename(d) !== basename(dir) && repoOfRun(d) === repo)
+		.flatMap((d) => answersIn(d))
+		.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+	return [...own.reverse(), ...others];
+}
+
+/** The questions a child already had answered by rule in this run: a rule answers each once. */
+function ruledBefore(rows: RunRow[], child: string): Set<string> {
+	const out = new Set<string>();
+	for (const r of rows)
+		if (
+			r.child === child &&
+			r.stage === "decision" &&
+			r.data?.kind === "parked" &&
+			r.data?.by === "rule"
+		)
+			for (const s of (r.data.sources as { asked?: unknown }[] | undefined) ??
+				[])
+				out.add(sameQuestion(str(s?.asked)));
+	return out;
+}
+
+/**
+ * The earlier answer to each of `asked`, when every one has one; undefined when any has
+ * none, or was answered by rule for this child already (the answer did not settle it, so
+ * the person decides this time).
+ */
+export function answerByRule(
+	asked: Asked[],
+	known: KnownAnswer[],
+	o: { rows?: RunRow[]; child?: string } = {},
+): RuleAnswer[] | undefined {
+	if (!asked.length) return undefined;
+	const ruled = o.child ? ruledBefore(o.rows ?? [], o.child) : new Set();
+	const out: RuleAnswer[] = [];
+	for (const a of asked) {
+		const q = sameQuestion(a.question);
+		if (!q || ruled.has(q)) return undefined;
+		const source = known.find((k) => sameQuestion(k.question) === q);
+		if (!source) return undefined;
+		out.push({ question: a.question, answer: source.answer, source });
+	}
+	return out;
+}
+
+/** Several answers as one note, each after its question; one answer is its own text. */
+export function answerText(answers: { question: string; answer: string }[]) {
+	return answers.length === 1
+		? (answers[0]?.answer ?? "")
+		: answers.map((a) => `- ${a.question} Answer: ${a.answer}`).join("\n");
+}
+
+/** How a rule answer quotes its sources, for the decision row. */
+export const quoted = (answers: RuleAnswer[]) =>
+	answers.map((a) => ({
+		asked: a.question,
+		run: a.source.run,
+		...(a.source.child ? { child: a.source.child } : {}),
+		question: a.source.question,
+		answer: a.source.answer,
+		...(a.source.at ? { at: a.source.at } : {}),
+	}));
+
+/**
+ * Questions a default answer must never settle: anything that spends money, widens a
+ * permission or cannot be undone waits on the person whatever the profile says.
+ */
+const NEVER_DEFAULT =
+	/\b(spend|spending|cost|costs|pay|paid|payment|purchase|billing|budget|price|charge|permissions?|grant|privilege|sudo|credentials?|secrets?|api key|allowlist|delete|drop|destroy|irreversible|undo|undone|force[- ]push|migrat\w*|production|deploy\w*|publish\w*)\b/i;
+
+/**
+ * The worker's recommended answer to each of `asked`, when every one has one and none is
+ * barred from a default; undefined otherwise.
+ */
+export function recommendedAnswers(
+	asked: Asked[],
+): { question: string; answer: string }[] | undefined {
+	if (!asked.length) return undefined;
+	const out: { question: string; answer: string }[] = [];
+	for (const a of asked) {
+		const pick =
+			a.recommended === undefined ? undefined : a.options?.[a.recommended];
+		if (!pick || NEVER_DEFAULT.test(a.question)) return undefined;
+		out.push({ question: a.question, answer: pick });
+	}
+	return out;
+}
+
+/** The questions a parked result row recorded as the worker's own; none for any other park. */
+export function askedIn(row: RunRow | undefined): Asked[] {
+	const qs = row?.data?.questions;
+	return Array.isArray(qs)
+		? qs.flatMap((q: Asked) =>
+				q && typeof q.question === "string" && q.question.trim() ? [q] : [],
+			)
+		: [];
+}

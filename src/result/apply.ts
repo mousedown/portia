@@ -7,12 +7,24 @@ import type { Ripple, SpecClaim } from "../core/types";
 import { readEnv } from "../env/env";
 import { withLock } from "../gate/lock";
 import type { Tracker } from "../plan/tracker";
+import {
+	type Asked,
+	answerByRule,
+	answerText,
+	knownAnswers,
+	quoted,
+	type RuleAnswer,
+	recommendedAnswers,
+} from "../questions/earlier";
 import type { ParseOutcome } from "./parse";
 import { describeBlockers, type Sibling, splitOutside } from "./ripples";
 
 export interface ApplyCtx {
 	exec: Exec;
-	profile: Pick<Profile, "branchPrefix" | "ripple" | "sensitiveGlobs">;
+	profile: Pick<
+		Profile,
+		"branchPrefix" | "ripple" | "sensitiveGlobs" | "questions"
+	>;
 	dir: string;
 	parent: string;
 	tracker: Pick<Tracker, "comment">;
@@ -87,6 +99,7 @@ export async function applyOutcome(
 	let head: string | undefined;
 	let spec: (SpecClaim & { scenario: string }) | undefined;
 	let suggested: { options?: string[]; recommended?: number } = {};
+	let asked: Asked[] = [];
 	if (!outcome.ok) {
 		status = "failed";
 		message = outcome.error;
@@ -146,7 +159,17 @@ export async function applyOutcome(
 		// Suggestions answer the worker's own question, not one the run put in its place.
 		if (status === "parked" && r.options && message === r.question)
 			suggested = { options: r.options, recommended: r.recommended };
+		if (status === "parked" && r.question && message === r.question)
+			asked = r.questions ?? [{ question: r.question, ...suggested }];
 	}
+	const rows = asked.length ? readRows(ctx.dir).rows : [];
+	const ruled = asked.length
+		? answerByRule(asked, knownAnswers(ctx.dir, { rows, except: key }), {
+				rows,
+				child: key,
+			})
+		: undefined;
+	const defaultAt = defaultDeadline(asked, ctx.profile.questions);
 	const dup = await withLock(
 		ctx.dir,
 		async () => {
@@ -168,22 +191,63 @@ export async function applyOutcome(
 					head,
 					...(spec ? { spec } : {}),
 					...suggested,
+					...(asked.length ? { questions: asked } : {}),
+					...(defaultAt && !ruled ? { defaultAt } : {}),
 				},
 			});
+			if (ruled) recordRuled(ctx, key, message, ruled);
 			return undefined;
 		},
 		{ name: `apply-${key}.lock`, pollMs: 200, timeoutMs: 60_000 },
 	);
 	if (dup) return dup;
-	if (status === "parked")
+	if (status === "parked" && !ruled)
 		await ctx.onPark?.({ question: message, attempt: ctx.attempt });
+	const settled = ruled
+		? `\n\nAnswered from earlier answers: ${ruled.map((a) => `${a.question} ${a.answer} (${a.source.run})`).join("; ")}`
+		: "";
 	// The row is the record; a tracker outage must not undo it or stop the caller's loop.
 	await ctx.tracker
-		.comment(key, `Attempt ${ctx.attempt}: ${status}.\n\n${message}`)
+		.comment(key, `Attempt ${ctx.attempt}: ${status}.\n\n${message}${settled}`)
 		.catch((e: unknown) =>
 			console.error(
 				`${key}: tracker comment not posted: ${(e as Error).message}`,
 			),
 		);
 	return { status, duplicate: false, outside, message };
+}
+
+/**
+ * When an unanswered park takes the worker's recommendations: `defaultAfterMinutes` from
+ * now, when the profile sets it and every question has a recommendation a default may take.
+ */
+function defaultDeadline(
+	asked: Asked[],
+	questions: Profile["questions"],
+): string | undefined {
+	const minutes = questions?.defaultAfterMinutes;
+	if (!minutes || !recommendedAnswers(asked)) return undefined;
+	return new Date(Date.now() + minutes * 60_000).toISOString();
+}
+
+/** Records a park settled from earlier answers: a decision by rule, quoting each source. */
+function recordRuled(
+	ctx: ApplyCtx,
+	key: string,
+	why: string,
+	ruled: RuleAnswer[],
+): void {
+	appendRow(ctx.dir, {
+		child: key,
+		attempt: ctx.attempt,
+		stage: "decision",
+		status: "answer",
+		data: {
+			kind: "parked",
+			by: "rule",
+			answer: answerText(ruled),
+			why,
+			sources: quoted(ruled),
+		},
+	});
 }

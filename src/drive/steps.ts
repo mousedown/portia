@@ -310,7 +310,7 @@ export function childNext(
 	if (wait?.kind === "question")
 		return { next: "ask", attempt: wait.attempt, question: wait.text };
 	if (wait?.kind === "limit") return { next: "limit", text: wait.text };
-	if (answer) return { next: "restart", note: str(answer.data?.answer) };
+	if (answer) return { next: "restart", note: answerNote(answer) };
 	if (state === "parked") return { next: "none" };
 	const decided = after
 		.filter((r) => r.stage === "decision" && r.data?.kind === "failure")
@@ -323,6 +323,25 @@ export function childNext(
 			str(last?.stage === "result" ? last.data?.message : last?.data?.reason) ||
 			`${child} failed`,
 	};
+}
+
+/**
+ * What a restarted child is told of its answer: the answer, and where it came from when
+ * no one gave it just now (an earlier answer to the same question, or its own recommendation).
+ */
+export function answerNote(decision: RunRow): string {
+	const answer = str(decision.data?.answer);
+	if (decision.data?.by === "rule") {
+		const from = (
+			(decision.data.sources as { run?: unknown; child?: unknown }[]) ?? []
+		)
+			.map((s) => [str(s?.run), str(s?.child)].filter(Boolean).join(" "))
+			.filter(Boolean);
+		return `${answer}\n\n(Taken from the answer the person gave to the same question on ${[...new Set(from)].join(", ") || "an earlier run"}.)`;
+	}
+	if (decision.data?.by === "default")
+		return `${answer}\n\n(No one answered by ${str(decision.data.defaultAt)}, so the run took your own recommendation.)`;
+	return answer;
 }
 
 /** Parks in a row on one head that drive answers from the script; the next goes to the person. */

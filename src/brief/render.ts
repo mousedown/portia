@@ -124,6 +124,12 @@ export function claimSection(owned: Map<string, string>): string {
 	return `\n## If a spec you own cannot pass\n\nThe acceptance specs are signed off: never edit one to make it pass. If you can show that one of yours (${[...owned.values()].join(", ")}) cannot pass as written whatever the implementation (its test code throws, or an assertion the repository's test runner cannot satisfy as installed), do not ask about it: finish with status "parked" and add \`"spec":{"path":"<the spec>","assertion":"<the assertion that cannot pass>","evidence":"<the command, its output, and what shows a correct implementation still fails it>"}\` to your result. Check the claim first: run the spec, quote the failing assertion and its output, and show why no correct implementation can satisfy it, not only that yours does not yet. A spec that fails because another child's feature has not landed (a route, a module or a hook its ticket delivers) is no claim: park naming that child's key instead. The spec goes back to the spine to amend, and you are dispatched again onto the amended spec.\n`;
 }
 
+/**
+ * How a worker asks: every open question in one park, each with the answer it recommends,
+ * since each park costs a restart and a recommendation is what a default takes.
+ */
+export const QUESTIONS_SECTION = `\n## Questions\n\nEach park waits on a person and then restarts you from scratch, so park at most once: do everything you can without the answers first, then return every open question in that one result. One question goes in \`question\`; several go in \`"questions":[{"question":"<one question>","options":["<a short answer>","<another>"],"recommended":<the index you recommend>}]\` in its place. Give every question \`options\` and the one you \`recommended\`: the run may take your recommendation when no one answers in time. Never ask again what an answer you were given already settles.\n`;
+
 export function briefVars(
 	plan: ParentPlan,
 	c: ChildPlan,
@@ -185,7 +191,8 @@ export function briefVars(
 		scenarios,
 		touches: c.touches.map((t) => `- ${t}`).join("\n"),
 		hooks: hooksSection(plan, c),
-		claim: spine ? "" : claimSection(owned),
+		// The questions section sits with the claim's: both say how to park.
+		claim: `${spine ? "" : claimSection(owned)}${QUESTIONS_SECTION}`,
 		evidence: c.evidence,
 		design,
 		previous: previous ? `\n${previous}` : "",
