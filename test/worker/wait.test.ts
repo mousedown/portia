@@ -204,6 +204,24 @@ describe("stopping a stalled worker", () => {
 		expect(done?.outcome.ok).toBe(false);
 	});
 
+	it("stops nothing when the deadline passes while the identity is read", async () => {
+		let clock = T0;
+		const stopped: number[] = [];
+		const { ctx } = timedCtx({
+			...timedProcs().procs,
+			identity: () => {
+				clock += 2_000;
+				return "Thu Jan 1 09:00:00 2026";
+			},
+			stop: (pid) => {
+				stopped.push(pid);
+			},
+		});
+		const timed = { ...ctx, now: () => clock, deadline: T0 + 1_000 };
+		expect(await collect(quietWorker(), timed, stall)).toBeUndefined();
+		expect(stopped).toEqual([]);
+	});
+
 	it("leaves alone a pid whose identity does not match", async () => {
 		expect(await stops(() => "Thu Jan 1 09:30:00 2026")).toEqual([]);
 	});
@@ -353,52 +371,56 @@ describe("worker wait deadline", () => {
 		});
 	}, 180_000);
 
-	it("returns a stall at a deadline reached during application, recording nothing", async () => {
-		run = await fixtureRun({ workerFields: "waitMin: 0.2" });
-		await run.approvePlan();
-		await run.start(SPINE);
+	/**
+	 * A finished worker and waits of 12 s each; the first git command of theirs that `slow`
+	 * matches takes 13 s. Returns one wait's runner and the results recorded so far.
+	 */
+	const slowGit = async (slow: (args: string[]) => boolean) => {
+		const r = await fixtureRun({ workerFields: "waitMin: 0.2" });
+		run = r;
+		await r.approvePlan();
+		await r.start(SPINE);
+		let held = false;
+		const wait = async () => {
+			const restore = useSpawner(async (cmd, args, opts) => {
+				if (!held && cmd === "git" && slow(args)) {
+					held = true;
+					await new Promise((done) => setTimeout(done, 13_000));
+				}
+				return spawnExec(cmd, args, opts);
+			});
+			try {
+				const w = await within(
+					r.portia("worker", "wait", SPINE, "--parent", PARENT, "--poll", "1"),
+					60_000,
+				);
+				if (!w.settled) throw new Error("the wait did not return");
+				return JSON.parse(w.value.out).status as string;
+			} finally {
+				restore();
+			}
+		};
 		const results = () =>
 			readRows(runPath(PARENT)).rows.filter(
-				(r) => r.child === SPINE && r.stage === "result",
+				(row) => row.child === SPINE && row.stage === "result",
 			);
-		const wait = () =>
-			within(
-				(run as Run).portia(
-					"worker",
-					"wait",
-					SPINE,
-					"--parent",
-					PARENT,
-					"--poll",
-					"1",
-				),
-				60_000,
-			);
-		// The application's diff of the child's branch ends only when it is killed.
-		const killed: boolean[] = [];
-		const restore = useSpawner((cmd, args, opts) => {
-			if (cmd !== "git" || args[0] !== "diff" || args[1] !== "--name-only")
-				return spawnExec(cmd, args, opts);
-			return new Promise((resolve) => {
-				opts?.signal?.addEventListener("abort", () => {
-					killed.push(true);
-					resolve({ code: 137, stdout: "", stderr: "" });
-				});
-			});
-		});
-		try {
-			const w = await wait();
-			expect(w.settled).toBe(true);
-			if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
-		} finally {
-			restore();
-		}
-		expect(killed).toEqual([true]);
+		return { wait, results };
+	};
+
+	it("finishes an application that runs past the deadline and returns its result", async () => {
+		const { wait, results } = await slowGit(
+			(args) => args[0] === "diff" && args[1] === "--name-only",
+		);
+		expect(await wait()).toBe("done");
+		expect(results()).toHaveLength(1);
+	}, 180_000);
+
+	it("counts plan loading toward the deadline, leaving the result for the next wait", async () => {
+		const { wait, results } = await slowGit((args) => args[0] === "ls-files");
+		expect(await wait()).toBe("stalled");
 		expect(results()).toEqual([]);
-		// The next wait applies it.
-		const next = await wait();
-		expect(next.settled).toBe(true);
-		if (next.settled) expect(JSON.parse(next.value.out).status).toBe("done");
+		// Only the first load was slow.
+		expect(await wait()).toBe("done");
 		expect(results()).toHaveLength(1);
 	}, 180_000);
 

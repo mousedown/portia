@@ -645,7 +645,8 @@ export function logTokens(log: string): number {
 /**
  * A finished or stalled worker's outcome, after stopping its process if it still runs;
  * undefined while it is alive, or may be: a stalled one whose identity cannot be read is
- * neither stopped nor judged, and a finished one is left until its process is gone. A stall
+ * neither stopped nor judged, and a finished one is left until its process is gone. Past
+ * `ctx.deadline` no worker is stopped, and one still to be stopped is not judged. A stall
  * is a failed outcome naming the reason. A failure
  * that ends on the account's usage limit benches that account until it resets, and its
  * reason starts with `usage-limit:` so the retry goes to another account; one that ends
@@ -663,8 +664,12 @@ export async function collect(
 	const state = seen ?? (await probe(rec, { ...ctx, procs: p }));
 	if (state.state === "alive") return undefined;
 	// A pid that may belong to another process is never signalled.
-	if (stoppable(rec, p, commandTimeout(ctx))) await p.stop(rec.pid);
-	else if (state.state === "stalled" && running(rec, p, commandTimeout(ctx)))
+	if (stoppable(rec, p, commandTimeout(ctx))) {
+		// Reading its identity takes time: past the deadline the worker is left running.
+		if (ctx.deadline !== undefined && (ctx.now ?? Date.now)() >= ctx.deadline)
+			return undefined;
+		await p.stop(rec.pid);
+	} else if (state.state === "stalled" && running(rec, p, commandTimeout(ctx)))
 		return undefined;
 	// A worker still running may yet rewrite its result or its worktree.
 	if (state.state === "finished" && running(rec, p, commandTimeout(ctx)))
