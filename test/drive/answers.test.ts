@@ -4,8 +4,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { appendRow, readRows } from "../../src/core/runlog";
 import type { RunRow } from "../../src/core/types";
-import { takeDefault } from "../../src/drive/answers";
+import {
+	nextDefault,
+	releaseDueDefaults,
+	takeDefault,
+} from "../../src/drive/answers";
 import { answerNote } from "../../src/drive/steps";
+import type { Stop } from "../../src/drive/types";
 
 const DUE = "2026-10-01T10:00:00.000Z";
 const AFTER = Date.parse("2026-10-01T10:00:01.000Z");
@@ -110,6 +115,72 @@ describe("takeDefault", () => {
 		expect(takeDefault(dir, "GH-3", AFTER)?.answer).toBe(
 			"- Which greeting? Answer: Hello\n- Shout? Answer: No",
 		);
+	});
+});
+
+describe("waiting on a default", () => {
+	const park = (extra: Partial<Stop> = {}): Stop =>
+		({
+			kind: "parked",
+			child: "GH-3",
+			attempt: 1,
+			question: "Which greeting?",
+			...extra,
+		}) as Stop;
+	const rowsOf = (dir: string) => readRows(dir).rows;
+
+	it("drive waits until the earliest held park's default, rather than stop", () => {
+		const rows = rowsOf(parked(greeting));
+		expect(nextDefault(new Map([["GH-3", park()]]), rows)).toBe(
+			Date.parse(DUE),
+		);
+	});
+
+	it("drive stops as before when any held stop needs someone", () => {
+		const rows = rowsOf(parked(greeting));
+		const error: Stop = { kind: "error", message: "boom" };
+		expect(
+			nextDefault(
+				new Map([
+					["GH-3", park()],
+					["GH-4", error],
+				]),
+				rows,
+			),
+		).toBeUndefined();
+		expect(nextDefault(new Map(), rows)).toBeUndefined();
+		// No deadline, no safe recommendation, or a park drive stopped asking on.
+		expect(
+			nextDefault(new Map([["GH-3", park()]]), rowsOf(parked(greeting, null))),
+		).toBeUndefined();
+		expect(
+			nextDefault(
+				new Map([["GH-3", park()]]),
+				rowsOf(parked([{ ...greeting[0], safeDefault: false }])),
+			),
+		).toBeUndefined();
+		expect(
+			nextDefault(
+				new Map([["GH-3", park({ repeats: [] } as Partial<Stop>)]]),
+				rows,
+			),
+		).toBeUndefined();
+	});
+
+	it("releases a held park once its default is due, so drive asks again and takes it", () => {
+		const rows = rowsOf(parked(greeting));
+		const held = new Map([["GH-3", park()]]);
+		releaseDueDefaults(held, rows, BEFORE);
+		expect(held.has("GH-3")).toBe(true);
+		releaseDueDefaults(held, rows, AFTER);
+		expect(held.has("GH-3")).toBe(false);
+	});
+
+	it("keeps a held park drive stopped asking on, though its default is due", () => {
+		const rows = rowsOf(parked(greeting));
+		const held = new Map([["GH-3", park({ repeats: [] } as Partial<Stop>)]]);
+		releaseDueDefaults(held, rows, AFTER);
+		expect(held.has("GH-3")).toBe(true);
 	});
 });
 

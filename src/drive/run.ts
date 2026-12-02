@@ -35,6 +35,8 @@ import { notifyStall } from "../notify/stall";
 import type { Coupling } from "../plan/coupling";
 import type { ResumeAction } from "../resume/resume";
 import {
+	nextDefault,
+	releaseDueDefaults,
 	scriptPark,
 	scriptPlan,
 	scriptQuestions,
@@ -421,18 +423,19 @@ export async function drive(parent: string): Promise<DriveResult> {
 		const LAND_LOCK_WAIT_MS = 3 * 60_000;
 		const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 		// Sooner than the tick when a job reaches the profile's limit before it.
-		const nextWake = () => {
+		// Sooner still when a held park's default comes due at `until`.
+		const nextWake = (until?: number) => {
 			const limit = profile.stall.jobMinutes * 60_000;
 			const now = Date.now();
-			let wake = SETTLE_TICK_MS;
+			let wake = Math.min(SETTLE_TICK_MS, (until ?? Infinity) - now);
 			for (const b of busy.values())
 				wake = Math.min(wake, Math.max(0, b.since + limit - now));
 			return Math.max(wake, 1);
 		};
-		const settle = async () => {
+		const settle = async (until?: number) => {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const tick = new Promise<void>((r) => {
-				timer = setTimeout(r, nextWake());
+				timer = setTimeout(r, nextWake(until));
 			});
 			try {
 				await Promise.race([...[...busy.values()].map((b) => b.done), tick]);
@@ -543,6 +546,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 
 			const rows = readRows(dir).rows;
 			dropAnswered(held, rows);
+			releaseDueDefaults(held, rows);
 			for (const r of rows.slice(seen))
 				if (r.stage === "result")
 					step(
@@ -572,10 +576,18 @@ export async function drive(parent: string): Promise<DriveResult> {
 				sensitive,
 			});
 
+			// A stop on parks that each take their default: wait for the earliest, noticing an
+			// answer from the person or a finished job meanwhile, rather than stop.
+			const until =
+				move.do === "stop" && move.stop.kind === "parked"
+					? nextDefault(held, rows)
+					: undefined;
+
 			// A move that wrote nothing to the log, taken twice running, would be taken forever.
-			// Settling is waiting on work already under way, which always ends.
+			// Settling is waiting on work already under way, or on a deadline, which always ends.
 			const key = JSON.stringify(move);
-			if (move.do !== "settle" && stuck === `${key}@${rows.length}`)
+			const waiting = move.do === "settle" || until !== undefined;
+			if (!waiting && stuck === `${key}@${rows.length}`)
 				return await finish({
 					kind: "error",
 					message: `drive made no progress at ${move.do}: ${key}`,
@@ -584,8 +596,9 @@ export async function drive(parent: string): Promise<DriveResult> {
 
 			switch (move.do) {
 				case "stop":
-					return await finish(move.stop);
 				case "settle": {
+					if (move.do === "stop" && until === undefined)
+						return await finish(move.stop);
 					const late = overdue();
 					if (late) {
 						// A job may have finished in the moment it came due: let it settle, and
@@ -595,7 +608,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 						if (still) return await finish(still);
 						break;
 					}
-					await settle();
+					await settle(until);
 					break;
 				}
 				case "hold": {
