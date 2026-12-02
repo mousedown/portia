@@ -627,6 +627,21 @@ describe("applying a parked result", () => {
 		expect(s.onPark).not.toHaveBeenCalled();
 	});
 
+	it("sends a question a sibling had answered in this run to the person", async () => {
+		const s = setup();
+		answered(s.dir, "GH-4", "Should I proceed?", "Yes.");
+		expect(knownAnswers(s.dir).find((k) => k.child === "GH-4")?.run).toBe(
+			"GH-1",
+		);
+		await applyOutcome(parkedOn("Should I proceed?"), "GH-3", s.ctx);
+		expect(
+			readRows(s.dir).rows.some(
+				(r) => r.child === "GH-3" && r.data?.by === "rule",
+			),
+		).toBe(false);
+		expect(s.onPark).toHaveBeenCalled();
+	});
+
 	it("leaves a question naming a sibling to wait on it: no rule, no default", async () => {
 		for (const question of [
 			"Which greeting? GH-5 decides it.",
