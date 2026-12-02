@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { approvedGlobs } from "../../core/approvals";
+import { integrationBranch } from "../../core/branches";
 import { realExec } from "../../core/exec";
 import { EXIT, PortiaProblem } from "../../core/exit";
 import { readRows } from "../../core/runlog";
@@ -9,6 +10,7 @@ import { jevFromProfile } from "../../decide/jev";
 import { notifyPark, notifySpec } from "../../notify/park";
 import { ownedScenarios } from "../../plan/owned";
 import { type Applied, applyOutcome } from "../../result/apply";
+import { editedTouches } from "../../result/edited";
 import { type ParseOutcome, parseResult } from "../../result/parse";
 import { cliContext, loadForCli } from "../context";
 import type { Command } from "../main";
@@ -92,9 +94,9 @@ export async function applyResult(
 		tracker,
 		touches: c.touches,
 		owned: ownedScenarios(plan, c),
-		siblings: plan.children.filter(
-			(x) => x.wave === c.wave && x.key !== key && !landed.has(x.key),
-		),
+		siblings: plan.children
+			.filter((x) => x.wave === c.wave && x.key !== key && !landed.has(x.key))
+			.map((x) => editedTouches(dir, x, integrationBranch(profile, parent))),
 		attempt: dispatched.attempt,
 		tokens,
 		requestedModel: dispatched.model?.requested ?? "unknown",

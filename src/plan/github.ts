@@ -1,3 +1,12 @@
+import {
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { type Exec, isDryRun, must } from "../core/exec";
 import { PortiaProblem } from "../core/exit";
 import { mapLimit } from "../core/limit";
@@ -44,6 +53,18 @@ const labelName = (l: { name: string } | string) =>
  * requests (secondary rate limits), so a large epic is never fetched all at once.
  */
 export const GH_CONCURRENCY = 6;
+
+/**
+ * How long one reading of an epic's children is reused, from `PORTIA_GH_CACHE_SECONDS` (0 or unset: never).
+ * Each drive start and each status reads every child and its blockers; reusing the reading keeps a busy run
+ * under GitHub's secondary rate limit. Any write to the repository's issues through this tracker clears it.
+ */
+const cacheSeconds = () =>
+	Number(process.env.PORTIA_GH_CACHE_SECONDS ?? 0) || 0;
+const cacheDir = () =>
+	process.env.PORTIA_GH_CACHE_DIR ??
+	join(homedir(), ".portia", "cache", "github");
+const cacheStem = (repo: string) => repo.replace(/[^\w.-]+/g, "_");
 
 /** Issues, sub-issues and issue dependencies through `gh api`. */
 export class GitHubTracker implements Tracker {
@@ -180,14 +201,50 @@ export class GitHubTracker implements Tracker {
 
 	async children(parentKey: string): Promise<TrackerIssue[]> {
 		const n = await this.number(parentKey);
+		const ttl = cacheSeconds();
+		const file = join(cacheDir(), `${cacheStem(this.repo)}--${n}.json`);
+		if (ttl > 0) {
+			try {
+				const hit = JSON.parse(readFileSync(file, "utf8")) as {
+					at: number;
+					children: TrackerIssue[];
+				};
+				if (Date.now() - hit.at < ttl * 1000) return hit.children;
+			} catch {
+				// no reading yet, or an unreadable one: read GitHub
+			}
+		}
 		const subs = await this.list<GhIssue>(
 			this.path(n, "/sub_issues?per_page=100"),
 		);
-		return mapLimit(subs, GH_CONCURRENCY, (s) => this.build(s.number, s));
+		const children = await mapLimit(subs, GH_CONCURRENCY, (s) =>
+			this.build(s.number, s),
+		);
+		if (ttl > 0) {
+			try {
+				mkdirSync(cacheDir(), { recursive: true });
+				writeFileSync(file, JSON.stringify({ at: Date.now(), children }));
+			} catch {
+				// a cache that can't be written only costs the next reading
+			}
+		}
+		return children;
+	}
+
+	/** Drops every cached reading of this repository's epics: its issues have just changed. */
+	private forget(): void {
+		try {
+			for (const f of readdirSync(cacheDir()))
+				if (f.startsWith(`${cacheStem(this.repo)}--`))
+					rmSync(join(cacheDir(), f), { force: true });
+		} catch {
+			// nothing cached
+		}
 	}
 
 	async comment(key: string, text: string): Promise<void> {
 		if (isDryRun()) return;
+		this.forget();
 		await must(this.exec, "gh", [
 			"api",
 			this.path(await this.number(key), "/comments"),
@@ -200,6 +257,7 @@ export class GitHubTracker implements Tracker {
 
 	async transition(key: string, state: string): Promise<void> {
 		if (isDryRun()) return;
+		this.forget();
 		const n = await this.number(key);
 		const kept = ((await this.raw(n)).labels ?? [])
 			.map(labelName)
@@ -222,6 +280,7 @@ export class GitHubTracker implements Tracker {
 	/** Reads then writes the whole description, so a human edit landing in between is lost (no version check). */
 	async setPlanBlock(key: string, block: string): Promise<void> {
 		if (isDryRun()) return;
+		this.forget();
 		const n = await this.number(key);
 		const body = withPlanBlock((await this.raw(n)).body ?? "", block);
 		await must(this.exec, "gh", [
@@ -236,6 +295,7 @@ export class GitHubTracker implements Tracker {
 
 	async link(blocker: string, blocked: string): Promise<void> {
 		if (isDryRun()) return;
+		this.forget();
 		const blockerN = await this.number(blocker);
 		const n = await this.number(blocked);
 		const have = await this.list<GhBlocker>(
