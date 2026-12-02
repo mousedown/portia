@@ -78,23 +78,68 @@ The result, its artifacts and its tokens in the ledger stay, but `eval report`, 
 and the cache (reused repeats and the `--stop-if-worse` baseline) leave it out; `eval compare`
 says how many it left out. A rescore keeps the void.
 
-With `EVAL_ISSUE_REPO=owner/repo` set, the first void of a run also files an issue there with
-the reason and the end of the run's `eval.log`. While one run in ten or more is void, `eval
-report` marks the suite not counted.
+With `EVAL_ISSUE_REPO=owner/repo` set, voiding a run also files an issue there with the reason
+and the end of the run's `eval.log`, and records the issue's URL on the void, so it is filed
+once; if filing fails, the same `eval void` command tries again. While one run in ten or more
+is void, `eval report` marks the suite not counted.
 
 ## Releases
 
 Every release is measured before it is tagged, from `eval/`:
 
-1. Run the suite on the commit to be released, every arm, at least three runs per arm per epic.
+1. Set the new version in `package.json` and the plugin manifests, commit, and run the suite on
+   that commit, every arm, at least three runs per arm per epic.
 2. `bun src/release.ts record suites/v1/suite.json --version X.Y.Z --sha <commit>` writes
    `releases/X.Y.Z.json`: Portia's pass rate and tokens per run, each the mean of the epics'
-   means. It refuses fewer than three counted runs of an epic, or too many void runs.
-3. Commit that file and tag.
+   means. It refuses fewer than three counted runs of any arm on an epic, or too many void
+   `portia` runs on that commit.
+3. Commit that file and tag. Nothing outside `eval/releases/` may change after the measured
+   commit, so land it without squashing or rebasing that commit away.
 
 The release workflow runs `release.ts check`, which compares it with the latest earlier
 release on the same suite and fails when the pass rate is lower or tokens are more than 10%
-higher (`--token-margin`). Once any release has figures, a release without its own fails.
+higher (`--token-margin`). It also fails when the tagged commit does not descend from the
+measured one, or differs from it outside `eval/releases/`. Once any release has figures, a
+release without its own fails, a backport included.
+
+### When `record` refuses for void runs
+
+A voided run stays in the share, and running its repeat again only adds one run: with three
+repeats per epic, a single void is still more than one in ten. Fix the harness bug, then do one
+of these, from `eval/`.
+
+If the fix changes anything in this repository that is to be released, commit it and measure the
+new commit with the full `portia` set. The other arms' results are reused.
+
+```sh
+suite=suites/v1/suite.json
+for epic in ACME-400 ACME-500; do
+  for k in 1 2 3; do
+    bun src/cli.ts reset $suite --epic $epic --yes
+    bun src/cli.ts run $suite --arm portia --epic $epic --repeat $k
+  done
+done
+bun src/release.ts record $suite --version X.Y.Z --sha <new commit>
+```
+
+If the fix was outside the repository, add counted `portia` runs on the same commit until voids
+are under one in ten: more than nine counted runs for each void. For one void that is five per
+epic; for two, ten.
+
+```sh
+suite=suites/v1/suite.json
+for epic in ACME-400 ACME-500; do
+  for k in 4 5; do
+    bun src/cli.ts reset $suite --epic $epic --yes
+    bun src/cli.ts run $suite --arm portia --epic $epic --repeat $k
+  done
+done
+bun src/release.ts record $suite --version X.Y.Z --sha <same commit>
+```
+
+Both spend real tokens and write to the tracker, as under "First baseline", and may need
+`EVAL_WEEKLY_TOKENS` raised. A void run of another arm does not count towards the share; its
+`run` command with `--repeat 3` replaces it.
 
 ## First baseline
 
@@ -131,7 +176,8 @@ EOF
 
 Results already recorded for the same versions are reused, so a stopped command can be started
 again. Void any run the harness broke (`eval void`), run the command again, then record the
-figures with `release.ts record` as under "Releases".
+figures with `release.ts record` as under "Releases". If a `portia` run was voided, `record`
+refuses until you follow "When `record` refuses for void runs".
 
 ## Between runs
 

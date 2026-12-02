@@ -1,11 +1,18 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkRelease, figuresFor, releaseCheck } from "../src/release";
-import { aggregate, markdown } from "../src/report";
+import {
+	checkRelease,
+	figuresFor,
+	measuredAtHead,
+	releaseCheck,
+} from "../src/release";
+import { aggregate, loadResults, markdown } from "../src/report";
+import { ARMS, resultsDir } from "../src/run";
 import { loadSuite } from "../src/suite";
 import { emptyScores, type RunResult } from "../src/types";
+import { fileIssueOnce, voidRun } from "../src/void";
 import { fileVoidIssue } from "../src/void-issue";
 
 const suite = loadSuite(join(import.meta.dir, "../suites/v1/suite.json"));
@@ -33,6 +40,14 @@ const run = (epic: string, n: number, voided = false): RunResult => {
 const three = ["ACME-400", "ACME-500"].flatMap((e) =>
 	[1, 2, 3, 4, 5].map((n) => run(e, n)),
 );
+const others = Object.values(ARMS)
+	.filter((a) => !a.free && a.name !== "portia")
+	.flatMap((a) =>
+		["ACME-400", "ACME-500"].flatMap((e) =>
+			[1, 2, 3].map((n) => ({ ...run(e, n), arm: a.name, tools: {} })),
+		),
+	);
+const all = [...three, ...others];
 
 function releases(figures: Record<string, [number, number]>) {
 	const dir = mkdtempSync(join(tmpdir(), "eval-releases-"));
@@ -74,11 +89,59 @@ describe("checkRelease", () => {
 		);
 		expect(checkRelease(releases({ "0.1.0": [1, 1] }), "0.2.0").ok).toBe(false);
 	});
+
+	it("fails a backport without figures once any release has them", () => {
+		expect(checkRelease(releases({ "0.2.0": [1, 1] }), "0.1.1").ok).toBe(false);
+	});
+
+	it("holds the figures to the code being released", () => {
+		const repo = mkdtempSync(join(tmpdir(), "eval-repo-"));
+		const git = (...args: string[]) => {
+			const p = Bun.spawnSync(
+				[
+					"git",
+					"-c",
+					"user.name=t",
+					"-c",
+					"user.email=t@example.com",
+					"-c",
+					"commit.gpgsign=false",
+					...args,
+				],
+				{ cwd: repo },
+			);
+			expect(p.exitCode).toBe(0);
+			return p.stdout.toString().trim();
+		};
+		const commit = (file: string) => {
+			writeFileSync(join(repo, file), file);
+			git("add", "-A");
+			git("commit", "-qm", file);
+			return git("rev-parse", "HEAD");
+		};
+		git("init", "-q");
+		const sha = commit("code.ts");
+		mkdirSync(join(repo, "eval/releases"), { recursive: true });
+		const figures = releases({ "0.1.0": [1, 100] });
+		const check = () =>
+			checkRelease(figures, "0.1.0", undefined, () =>
+				measuredAtHead(repo, sha),
+			);
+
+		commit("eval/releases/0.1.0.json");
+		expect(check().ok).toBe(true);
+		const later = commit("more.ts");
+		expect(check().reasons.join()).toContain("not of this code");
+
+		// A commit that is not an ancestor, though it differs in nothing else.
+		git("checkout", "-q", sha);
+		expect(measuredAtHead(repo, later)).toBe(false);
+	});
 });
 
 describe("figuresFor", () => {
 	it("is the mean of the epics' means", () => {
-		expect(figuresFor(three, suite, "abc")).toEqual({
+		expect(figuresFor(all, suite, "abc")).toEqual({
 			passRate: 1,
 			tokens: 200,
 		});
@@ -86,9 +149,18 @@ describe("figuresFor", () => {
 
 	it("refuses one void in ten, or too few runs", () => {
 		expect(() =>
-			figuresFor([...three.slice(1), run("ACME-400", 9, true)], suite, "abc"),
+			figuresFor([...all.slice(1), run("ACME-400", 9, true)], suite, "abc"),
 		).toThrow("not counted");
-		expect(() => figuresFor(three.slice(3), suite, "abc")).toThrow("2 run(s)");
+		expect(() => figuresFor(all.slice(3), suite, "abc")).toThrow("2 run(s)");
+	});
+
+	it("refuses an arm short of runs on an epic", () => {
+		const short = all.filter(
+			(r) => !(r.arm === "bernstein" && r.epic === "ACME-500" && r.n === 3),
+		);
+		expect(() => figuresFor(short, suite, "abc")).toThrow(
+			"bernstein has 2 run(s) on ACME-500",
+		);
 	});
 });
 
@@ -97,6 +169,38 @@ describe("voids", () => {
 		const rs = [...three.slice(1), run("ACME-400", 9, true)];
 		expect(markdown(aggregate(rs, "v1"))).toContain("Not counted");
 		expect(markdown(aggregate(three, "v1"))).not.toContain("Not counted");
+	});
+
+	it("are filed again after a failed filing, and not after a filed one", async () => {
+		const root = mkdtempSync(join(tmpdir(), "eval-file-"));
+		const dir = resultsDir(root, "v1", "portia", "ACME-400");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "1.json"), JSON.stringify(run("ACME-400", 1)));
+		const target = {
+			root,
+			suite: "v1",
+			arm: "portia",
+			epic: "ACME-400",
+			n: 1,
+		};
+		let calls = 0;
+		const exec = (exitCode: number) => async () => {
+			calls++;
+			return { exitCode, stdout: "https://x/1\n", stderr: "offline" };
+		};
+		voidRun({ ...target, reason: "crash" });
+		await expect(fileIssueOnce(target, "o/r", exec(1))).rejects.toThrow(
+			"offline",
+		);
+		voidRun({ ...target, reason: "crash" });
+		expect(await fileIssueOnce(target, "o/r", exec(0))).toBe("https://x/1");
+		voidRun({ ...target, reason: "crash, again" });
+		expect(await fileIssueOnce(target, "o/r", exec(0))).toBeUndefined();
+		expect(calls).toBe(2);
+		expect(
+			JSON.parse(readFileSync(join(dir, "1.json"), "utf8")).void,
+		).toMatchObject({ reason: "crash, again", issue: "https://x/1" });
+		expect(loadResults(root, "v1")).toHaveLength(1);
 	});
 
 	it("file an issue with the run's log", async () => {

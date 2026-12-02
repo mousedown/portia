@@ -14,7 +14,7 @@
 //   bun run eval reset suites/v1/suite.json --epic ACME-400 [--yes]  -> the tracker as filed, dry run without --yes
 //   bun run eval void suites/v1/suite.json --arm portia --epic ACME-400 --n 1 --reason "…"  -> left out of report, compare and cache
 //   EVAL_ISSUE_REPO=owner/repo bun run eval void …      -> also files an issue with the run's log
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnExec } from "./arms/claude";
 import {
@@ -31,10 +31,9 @@ import { preflight } from "./preflight";
 import { aggregate, loadResults, markdown } from "./report";
 import { rescore } from "./rescore";
 import { applyReset, loadProfile, resetPlan } from "./reset";
-import { ARMS, type ArmRun, resultsDir, runArm } from "./run";
+import { ARMS, type ArmRun, runArm } from "./run";
 import { findEpic, loadSuite, loadTickets } from "./suite";
-import { voidRun } from "./void";
-import { fileVoidIssue } from "./void-issue";
+import { fileIssueOnce, voidRun } from "./void";
 
 const USAGE = `usage: eval run <suite.json> --arm <${Object.keys(ARMS).join("|")}> --epic KEY [--repeat N] [--n N] [--fresh] [--stop-if-worse] [--iteration I]
        eval preflight <suite.json> --arm A --epic KEY
@@ -259,20 +258,15 @@ if (cmd === "arms") {
 		epic,
 		n,
 	};
-	const saved = join(
-		resultsDir(root, target.suite, target.arm, epic),
-		`${n}.json`,
-	);
-	// Voiding again only replaces the reason: its issue is already filed.
-	const again =
-		existsSync(saved) && !!JSON.parse(readFileSync(saved, "utf8")).void;
 	const x = voidRun({ ...target, reason });
 	console.log(
 		JSON.stringify({ arm: x.arm, epic: x.epic, n: x.n, void: x.void }),
 	);
 	const issues = process.env.EVAL_ISSUE_REPO;
-	if (issues && !again)
-		console.error(await fileVoidIssue(x, issues, spawnExec));
+	if (issues) {
+		const url = await fileIssueOnce(target, issues, spawnExec);
+		if (url) console.error(url);
+	}
 } else if (cmd === "compare") {
 	const file = rest[0] ?? fail(USAGE);
 	const before = flag("--before") ?? fail(USAGE);

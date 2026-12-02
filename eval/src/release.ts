@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { mean } from "./metrics/time";
 import { counted, loadResults, voidShare } from "./report";
+import { ARMS } from "./run";
 import { type LoadedSuite, loadSuite } from "./suite";
 import type { RunResult } from "./types";
 
@@ -55,7 +56,7 @@ export function releaseCheck(
 /**
  * Portia's figures on one commit: the mean over the suite's epics of each epic's mean, so
  * extra repeats of one epic do not weigh it more. Refused while too many of that commit's
- * runs are void, or an epic has too few.
+ * runs are void, or any arm that spends tokens has too few on an epic.
  */
 export function figuresFor(
 	results: RunResult[],
@@ -73,19 +74,30 @@ export function figuresFor(
 		throw new Error(
 			`not counted: ${voids.voided} of ${voids.runs} runs on ${sha} are void, and under one in ten may be`,
 		);
-	const perEpic = suite.repos
-		.flatMap((r) => r.epics)
-		.map((e) => {
-			const runs = counted(mine).filter((r) => r.epic === e.key);
-			if (runs.length < MIN_RUNS)
+	const epics = suite.repos.flatMap((r) => r.epics);
+	const perEpic = epics.map((e) => {
+		const runs = counted(mine).filter((r) => r.epic === e.key);
+		if (runs.length < MIN_RUNS)
+			throw new Error(
+				`${e.key} has ${runs.length} run(s) on ${sha}; ${MIN_RUNS} are needed`,
+			);
+		return {
+			passRate: mean(runs.map((r) => r.scores.correctness.passRate)),
+			tokens: mean(runs.map((r) => r.scores.cost.tokens)),
+		};
+	});
+	for (const arm of Object.values(ARMS)) {
+		if (arm.free || arm.name === "portia") continue;
+		for (const e of epics) {
+			const n = counted(results).filter(
+				(r) => r.arm === arm.name && r.epic === e.key,
+			).length;
+			if (n < MIN_RUNS)
 				throw new Error(
-					`${e.key} has ${runs.length} run(s) on ${sha}; ${MIN_RUNS} are needed`,
+					`${arm.name} has ${n} run(s) on ${e.key}; ${MIN_RUNS} are needed`,
 				);
-			return {
-				passRate: mean(runs.map((r) => r.scores.correctness.passRate)),
-				tokens: mean(runs.map((r) => r.scores.cost.tokens)),
-			};
-		});
+		}
+	}
 	return {
 		passRate: mean(perEpic.map((e) => e.passRate)),
 		tokens: mean(perEpic.map((e) => e.tokens)),
@@ -103,13 +115,28 @@ const compare = (a: string, b: string) => {
 };
 
 /**
+ * Whether `repo`'s HEAD is the code measured at `sha`: it descends from that commit, and
+ * nothing but the release figures has changed since.
+ */
+export function measuredAtHead(repo: string, sha: string): boolean {
+	const git = (...args: string[]) =>
+		Bun.spawnSync(["git", ...args], { cwd: repo }).exitCode === 0;
+	return (
+		git("merge-base", "--is-ancestor", sha, "HEAD") &&
+		git("diff", "--quiet", sha, "HEAD", "--", ".", ":(exclude)eval/releases")
+	);
+}
+
+/**
  * Whether `version` may be released, from the figures in `dir`. Before any release has
  * figures there is nothing to hold it to; after that, a release without its own fails.
+ * With `measured`, so does one whose figures are not of the code being released.
  */
 export function checkRelease(
 	dir: string,
 	version: string,
 	margin?: { tokens?: number },
+	measured?: (sha: string) => boolean,
 ): { ok: boolean; reasons: string[]; note?: string } {
 	const all: ReleaseFigures[] = existsSync(dir)
 		? readdirSync(dir)
@@ -121,7 +148,7 @@ export function checkRelease(
 		.filter((f) => compare(f.version, version) < 0)
 		.sort((a, b) => compare(b.version, a.version));
 	if (!current)
-		return earlier.length
+		return all.length
 			? {
 					ok: false,
 					reasons: [
@@ -133,6 +160,13 @@ export function checkRelease(
 					reasons: [],
 					note: `no release has eval figures yet. After the runs in eval/README.md ("First baseline"), record them from eval/ with: bun src/release.ts record suites/v1/suite.json --version ${version} --sha <portia commit>`,
 				};
+	if (measured && !measured(current.sha))
+		return {
+			ok: false,
+			reasons: [
+				`the figures for ${version} are of ${current.sha}, not of this code: only eval/releases may change after the measured commit`,
+			],
+		};
 	// Another suite's figures measure something else.
 	const last = earlier.find((f) => f.suite === current.suite);
 	if (!last)
@@ -163,6 +197,7 @@ if (import.meta.main) {
 			dir,
 			version,
 			margin ? { tokens: Number(margin) } : undefined,
+			(measured) => measuredAtHead(join(import.meta.dir, "../.."), measured),
 		);
 		if (r.note) console.log(r.note);
 		for (const reason of r.reasons) console.error(reason);

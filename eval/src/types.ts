@@ -18,7 +18,7 @@ export interface RunResult {
 	 * Set by `eval void`: the harness broke the run, not the arm. The result stays on disk
 	 * and its tokens in the ledger, but no report, comparison or cached repeat counts it.
 	 */
-	void?: { reason: string; at: string };
+	void?: { reason: string; at: string; issue?: string };
 	/** Which Portia (its checkout's commit), which Claude Code and which model the run used. */
 	tools?: {
 		portia?: {

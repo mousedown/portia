@@ -1,23 +1,31 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Exec } from "./arms/claude";
 import { resultsDir } from "./run";
 import type { RunResult } from "./types";
+import { fileVoidIssue } from "./void-issue";
 
-/**
- * `eval void`: marks a saved result as broken by the harness rather than the arm, with why
- * and when. The result, its artifacts and its ledger tokens stay; reports, comparisons and
- * the cache skip it from then on. Voiding again replaces the reason.
- */
-export function voidRun(o: {
+interface Target {
 	root: string;
 	suite: string;
 	arm: string;
 	epic: string;
 	n: number;
-	reason: string;
-	now?: Date;
-}): RunResult {
-	const file = join(resultsDir(o.root, o.suite, o.arm, o.epic), `${o.n}.json`);
+}
+
+const resultFile = (o: Target) =>
+	join(resultsDir(o.root, o.suite, o.arm, o.epic), `${o.n}.json`);
+
+const save = (file: string, r: RunResult) =>
+	writeFileSync(file, `${JSON.stringify(r, null, "\t")}\n`);
+
+/**
+ * `eval void`: marks a saved result as broken by the harness rather than the arm, with why
+ * and when. The result, its artifacts and its ledger tokens stay; reports, comparisons and
+ * the cache skip it from then on. Voiding again replaces the reason and keeps its issue.
+ */
+export function voidRun(o: Target & { reason: string; now?: Date }): RunResult {
+	const file = resultFile(o);
 	if (!existsSync(file))
 		throw new Error(
 			`no result for run ${o.n} of ${o.arm} on ${o.epic}: expected ${file}`,
@@ -29,8 +37,26 @@ export function voidRun(o: {
 		void: {
 			reason: o.reason.trim(),
 			at: (o.now ?? new Date()).toISOString(),
+			...(result.void?.issue ? { issue: result.void.issue } : {}),
 		},
 	};
-	writeFileSync(file, `${JSON.stringify(voided, null, "\t")}\n`);
+	save(file, voided);
 	return voided;
+}
+
+/**
+ * Files a void run's issue in `repo` and records its URL on the void. A run with one
+ * recorded is not filed again, so a filing that failed is retried by the next call.
+ */
+export async function fileIssueOnce(
+	o: Target,
+	repo: string,
+	exec: Exec,
+): Promise<string | undefined> {
+	const file = resultFile(o);
+	const r: RunResult = JSON.parse(readFileSync(file, "utf8"));
+	if (!r.void || r.void.issue) return;
+	const issue = await fileVoidIssue(r, repo, exec);
+	save(file, { ...r, void: { ...r.void, issue } });
+	return issue;
 }
