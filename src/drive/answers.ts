@@ -147,8 +147,9 @@ export function releaseDueDefaults(
 }
 
 /**
- * The earliest time a held park takes its default, when every held stop is such a park:
- * drive waits until then rather than stopping. Undefined when any held stop needs someone.
+ * The earliest time a held park takes its default: drive waits until then rather than
+ * stopping, even while other held stops need someone, so their defaults still fire.
+ * Undefined once no held park has a default to take, and drive stops on the rest.
  */
 export function nextDefault(
 	held: ReadonlyMap<string, Stop>,
@@ -157,8 +158,7 @@ export function nextDefault(
 	let next: number | undefined;
 	for (const s of held.values()) {
 		const p = defaulting(s, rows);
-		if (!p) return undefined;
-		next = Math.min(next ?? p.due, p.due);
+		if (p) next = Math.min(next ?? p.due, p.due);
 	}
 	return next;
 }

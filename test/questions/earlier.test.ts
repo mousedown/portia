@@ -133,6 +133,51 @@ describe("knownAnswers", () => {
 		).toEqual(["GH-4"]);
 	});
 
+	it("keeps a child's own answers given before the run, leaving out only its parked ones", () => {
+		const h = home();
+		const now = run(h, "GH-1", "app");
+		writeFileSync(
+			join(now, "questions.json"),
+			JSON.stringify([
+				{
+					id: "GH-3/open-1",
+					child: "GH-3",
+					kind: "open",
+					question: "Which font?",
+					answer: "Serif.",
+				},
+			]),
+		);
+		answered(now, "GH-3", "Which greeting?", "Hi.");
+		expect(
+			knownAnswers(now, { home: h, except: "GH-3" }).map((k) => [
+				k.child,
+				k.answer,
+				k.from,
+			]),
+		).toEqual([["GH-3", "Serif.", "before"]]);
+	});
+
+	it("reads archived runs of the same repository too", () => {
+		const h = home();
+		const now = run(h, "GH-1", "app");
+		answered(
+			run(h, ".archive/GH-90", "app"),
+			"GH-91",
+			"Which greeting?",
+			"Hi.",
+		);
+		answered(
+			run(h, ".archive/GH-80", "elsewhere"),
+			"GH-81",
+			"Which colour?",
+			"Red.",
+		);
+		expect(
+			knownAnswers(now, { home: h }).map((k) => [k.run, k.answer]),
+		).toEqual([["GH-90", "Hi."]]);
+	});
+
 	it("puts the latest answer to a question first", () => {
 		const h = home();
 		const now = run(h, "GH-1", "app");

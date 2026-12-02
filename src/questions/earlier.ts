@@ -25,6 +25,8 @@ export interface KnownAnswer {
 	run: string;
 	child?: string;
 	at?: string;
+	/** Whether a parked question's answer or one given before the run started. */
+	from?: "park" | "before";
 }
 
 /** An earlier answer taken for a question: the question asked now, and the answer's source. */
@@ -62,7 +64,16 @@ export function answersIn(dir: string, rows?: RunRow[]): KnownAnswer[] {
 		const question = str(r.data.question) || str(r.data.why);
 		const answer = str(r.data.answer).trim();
 		return question && answer
-			? [{ question, answer, run, child: r.child, at: r.at }]
+			? [
+					{
+						question,
+						answer,
+						run,
+						child: r.child,
+						at: r.at,
+						from: "park" as const,
+					},
+				]
 			: [];
 	});
 	const scripted = scriptedBeforeRun(all);
@@ -73,6 +84,7 @@ export function answersIn(dir: string, rows?: RunRow[]): KnownAnswer[] {
 						question: q.question,
 						answer: q.answer,
 						run,
+						from: "before" as const,
 						...(q.child ? { child: q.child } : {}),
 					},
 				]
@@ -126,18 +138,25 @@ export function knownAnswers(
 	o: {
 		rows?: RunRow[];
 		home?: string;
-		/** A child whose own answers in this run are left out: they did not settle it. */
+		/**
+		 * A child whose own answers to its parks in this run are left out: they did not settle
+		 * it. Its answers given before the run started still count.
+		 */
 		except?: string;
 	} = {},
 ): KnownAnswer[] {
 	const own = answersIn(dir, o.rows).filter(
-		(a) => !o.except || a.child !== o.except,
+		(a) => !o.except || a.child !== o.except || a.from !== "park",
 	);
 	const repo = repoOfRun(dir);
 	const runs = join(o.home ?? portiaHome(), "runs");
 	if (!repo || !existsSync(runs)) return own.reverse();
-	const others = readable(() => readdirSync(runs))
-		.map((name) => join(runs, name))
+	// Archived runs sit under runs/.archive, which is no run itself.
+	const archive = join(runs, ".archive");
+	const others = [runs, archive]
+		.flatMap((root) =>
+			readable(() => readdirSync(root).map((name) => join(root, name))),
+		)
 		.filter((d) => basename(d) !== basename(dir) && repoOfRun(d) === repo)
 		.flatMap((d) => readable(() => answersIn(d)))
 		.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));

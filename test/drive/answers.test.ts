@@ -136,18 +136,24 @@ describe("waiting on a default", () => {
 		);
 	});
 
-	it("drive stops as before when any held stop needs someone", () => {
+	it("drive still waits for a held park's default while another held stop needs someone", () => {
 		const rows = rowsOf(parked(greeting));
 		const error: Stop = { kind: "error", message: "boom" };
-		expect(
-			nextDefault(
-				new Map([
-					["GH-3", park()],
-					["GH-4", error],
-				]),
-				rows,
-			),
-		).toBeUndefined();
+		const human = park({ child: "GH-4" } as Partial<Stop>);
+		const held = new Map([
+			["GH-4", human],
+			["GH-3", park()],
+			["GH-5", error],
+		]);
+		expect(nextDefault(held, rows)).toBe(Date.parse(DUE));
+		// Once the default is taken, only stops that need someone are left: drive stops.
+		releaseDueDefaults(held, rows, AFTER);
+		expect([...held.keys()]).toEqual(["GH-4", "GH-5"]);
+		expect(nextDefault(held, rows)).toBeUndefined();
+	});
+
+	it("drive stops as before when no held park takes a default", () => {
+		const rows = rowsOf(parked(greeting));
 		expect(nextDefault(new Map(), rows)).toBeUndefined();
 		// No deadline, no safe recommendation, or a park drive stopped asking on.
 		expect(
