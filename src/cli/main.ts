@@ -46,6 +46,8 @@ import { workerCommand } from "./commands/worker";
 export interface Io {
 	out(s: string): void;
 	err(s: string): void;
+	/** Set when the caller may abort the command; a command that can stop early honours it. */
+	signal?: AbortSignal;
 }
 export type Command = (args: string[], io: Io) => Promise<number>;
 
