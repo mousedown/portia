@@ -151,4 +151,24 @@ describe("worker wait deadline", () => {
 		expect(w.settled).toBe(true);
 		if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
 	}, 180_000);
+
+	it("ends drive instead of starting another wait", async () => {
+		run = await fixtureRun({
+			workers: { [SPINE]: { hang: "always" } },
+			workerFields: "waitMin: 0.05",
+		});
+		await run.approvePlan();
+		const d = await within(run.drive(), 60_000);
+		expect(d.settled).toBe(true);
+		if (!d.settled) return;
+		expect(d.value.result?.stop).toMatchObject({
+			kind: "failed",
+			child: SPINE,
+			step: "worker-wait",
+			reason: expect.stringContaining('"status":"stalled"'),
+		});
+		expect(
+			d.value.result?.steps.filter((s) => s.step === "worker-wait"),
+		).toEqual([]);
+	}, 180_000);
 });

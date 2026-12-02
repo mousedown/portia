@@ -805,7 +805,9 @@ export async function drive(parent: string): Promise<DriveResult> {
 							...args(move.child, "--poll", WAIT_POLL_SECONDS),
 						]);
 						slotsFull = false;
-						if (w.code === 11 && !w.json)
+						// "stalled" is a wait past its deadline: its worker still runs, so another
+						// wait would only start the deadline over. An applied result never says it.
+						if (w.code === 11 && (!w.json || w.json.status === "stalled"))
 							return {
 								kind: "failed",
 								child: move.child,
