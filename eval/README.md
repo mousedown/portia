@@ -96,6 +96,43 @@ The release workflow runs `release.ts check`, which compares it with the latest 
 release on the same suite and fails when the pass rate is lower or tokens are more than 10%
 higher (`--token-margin`). Once any release has figures, a release without its own fails.
 
+## First baseline
+
+No figures are recorded yet, so `release.ts check` passes with a note. Recording the first ones is
+a deliberate, manual step: **it spends real tokens and writes to the acme-shop tracker** (plan
+blocks, labels, blockers, pull requests and `epic/*` branches; `reset --yes` also rewrites issues,
+closes those pull requests and deletes those branches).
+
+It is 36 runs: 6 arms x 2 epics x 3. Expect very roughly 20 to 50M tokens: 6 `portia` runs at 1.8
+to 4.7M each, and 30 others assumed to cost what `claude-orchestrated` did, 0.3 to 0.7M each (the
+other four have never run). That is far above the 3M weekly ceiling, so the command raises it.
+
+It needs a clean checkout of the commit to measure as the one `portia` runs from (or
+`PORTIA_CHECKOUT`), the acme-shop profile and source (above and below), a Claude login, `gh`
+access to acme-shop, and `uv`, through which the `bernstein` arm downloads and runs Bernstein.
+Run `preflight` for `portia` first. Then, from `eval/`:
+
+```sh
+EVAL_WEEKLY_TOKENS=60000000 bash -euo pipefail <<'EOF'
+suite=suites/v1/suite.json
+for epic in ACME-400 ACME-500; do
+  for arm in claude-serial claude-orchestrated claude-parallel claude-workflow bernstein; do
+    bun src/cli.ts run $suite --arm $arm --epic $epic --repeat 3
+  done
+  # One repeat at a time: each Portia run needs the tracker reset first.
+  for k in 1 2 3; do
+    bun src/cli.ts reset $suite --epic $epic --yes
+    bun src/cli.ts run $suite --arm portia --epic $epic --repeat $k
+  done
+done
+bun src/cli.ts report $suite
+EOF
+```
+
+Results already recorded for the same versions are reused, so a stopped command can be started
+again. Void any run the harness broke (`eval void`), run the command again, then record the
+figures with `release.ts record` as under "Releases".
+
 ## Between runs
 
 A Portia run changes the tracker: it writes a ```` ```plan ```` block into every issue's body,

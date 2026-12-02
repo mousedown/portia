@@ -128,7 +128,11 @@ export function checkRelease(
 						`no eval figures for ${version}: run the suite on it and record them`,
 					],
 				}
-			: { ok: true, reasons: [], note: "no release has eval figures yet" };
+			: {
+					ok: true,
+					reasons: [],
+					note: `no release has eval figures yet. After the runs in eval/README.md ("First baseline"), record them from eval/ with: bun src/release.ts record suites/v1/suite.json --version ${version} --sha <portia commit>`,
+				};
 	// Another suite's figures measure something else.
 	const last = earlier.find((f) => f.suite === current.suite);
 	if (!last)

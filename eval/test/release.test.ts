@@ -67,7 +67,11 @@ describe("checkRelease", () => {
 	});
 
 	it("passes before any figures, and fails a release missing them after", () => {
-		expect(checkRelease(releases({}), "0.1.0").ok).toBe(true);
+		const first = checkRelease(releases({}), "0.1.0");
+		expect(first.ok).toBe(true);
+		expect(first.note).toContain(
+			"release.ts record suites/v1/suite.json --version 0.1.0",
+		);
 		expect(checkRelease(releases({ "0.1.0": [1, 1] }), "0.2.0").ok).toBe(false);
 	});
 });
