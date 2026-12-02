@@ -9,6 +9,7 @@ import {
 	scheduleOf,
 	waveGateDue,
 } from "../../core/state";
+import { currentStall, stallText } from "../../drive/stall";
 import { probes, workerSlots } from "../../env/slots";
 import { notifySpec, remindQuietly } from "../../notify/park";
 import { childLanes } from "../../plan/check";
@@ -49,6 +50,8 @@ export const statusCommand: Command = async (args, io) => {
 	});
 	const waiting = questionsWaiting(profile.askOnce, dir, plan.key);
 	if (waiting) warnings.push(waiting);
+	const stall = currentStall(rows);
+	if (stall) warnings.push(stallText(stall));
 	if (args.includes("--json")) {
 		const ready = readySet(states);
 		io.out(
@@ -67,6 +70,7 @@ export const statusCommand: Command = async (args, io) => {
 					: {}),
 				lanes: lanes && Object.fromEntries(lanes),
 				...(slots ? { slots } : {}),
+				...(stall ? { stall } : {}),
 				...(due === undefined ? {} : { waveGate: { wave: due, due: true } }),
 			}),
 		);
