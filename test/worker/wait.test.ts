@@ -1,11 +1,13 @@
-import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { remindWithin } from "../../src/cli/commands/worker";
 import { testProfile } from "../../src/core/config";
 import { type ExecOpts, spawnExec, useSpawner } from "../../src/core/exec";
 import { runPath } from "../../src/core/rundir";
 import { appendRow } from "../../src/core/runlog";
+import { REMINDERS } from "../../src/notify/park";
 import {
 	collect,
 	type Procs,
@@ -125,11 +127,45 @@ describe("probe command timeouts", () => {
 		expect(git).toEqual([3_000, 3_000]);
 	});
 
-	it("still gives a command a second once the deadline has passed", async () => {
-		const p = timedProcs();
-		const { ctx, git } = timedCtx(p.procs);
-		await probe(quietWorker(), { ...ctx, deadline: T0 - HOUR });
-		expect(git).toEqual([1_000, 1_000]);
+	it("gives a command at the deadline a second, and one long past it 1 ms", async () => {
+		const at = timedCtx(timedProcs().procs);
+		await probe(quietWorker(), { ...at.ctx, deadline: T0 });
+		expect(at.git).toEqual([1_000, 1_000]);
+		const past = timedCtx(timedProcs().procs);
+		await probe(quietWorker(), { ...past.ctx, deadline: T0 - HOUR });
+		expect(past.git).toEqual([1, 1]);
+	});
+
+	it("ends a run of commands cut short to fit a deadline within deadline + grace", async () => {
+		// Every command hangs until its timeout, which moves the clock on by that much.
+		let clock = T0;
+		let commands = 0;
+		const hang = (timeoutMs = Number.POSITIVE_INFINITY) => {
+			commands++;
+			clock += timeoutMs;
+			return undefined;
+		};
+		const ctx = {
+			exec: async (_cmd: string, _args: string[], opts?: ExecOpts) => {
+				hang(opts?.timeoutMs);
+				return { code: 124, stdout: "", stderr: "" };
+			},
+			stallMin: 30,
+			probeTimeoutMs: 7_000,
+			deadline: T0 + 2_000,
+			now: () => clock,
+			procs: {
+				...timedProcs().procs,
+				identity: (_pid: number, ms?: number) => hang(ms),
+				cpu: (_pid: number, ms?: number) => hang(ms),
+			},
+		};
+		const rec = quietWorker();
+		const seen = await probe(rec, ctx);
+		await collect(rec, ctx, seen);
+		expect(commands).toBeGreaterThan(4);
+		// Each command after the budget is spent still gets its 1 ms.
+		expect(clock).toBeLessThanOrEqual(ctx.deadline + 1_000 + commands);
 	});
 });
 
@@ -149,8 +185,23 @@ describe("stopping a stalled worker", () => {
 		return stopped;
 	};
 
-	it("leaves alone a pid whose identity cannot be read", async () => {
-		expect(await stops(() => undefined)).toEqual([]);
+	it("neither stops nor records a stalled, live pid whose identity cannot be read", async () => {
+		const stopped: number[] = [];
+		const { ctx } = timedCtx({
+			...timedProcs().procs,
+			identity: () => undefined,
+			stop: (pid) => {
+				stopped.push(pid);
+			},
+		});
+		expect(await collect(quietWorker(), ctx, stall)).toBeUndefined();
+		expect(stopped).toEqual([]);
+	});
+
+	it("records the stall of a pid that has exited", async () => {
+		const { ctx } = timedCtx(timedProcs(false).procs);
+		const done = await collect(quietWorker(), ctx, stall);
+		expect(done?.outcome.ok).toBe(false);
 	});
 
 	it("leaves alone a pid whose identity does not match", async () => {
@@ -185,14 +236,8 @@ describe("worker wait deadline", () => {
 		if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
 	}, 180_000);
 
-	it("returns at its deadline while a parked sibling's reminder hangs", async () => {
-		run = await fixtureRun({
-			workers: { [SPINE]: { hang: "always" } },
-			workerFields: "waitMin: 0.05",
-			profile: 'notify: { onPark: "hang-notify", remindMin: 1 },',
-		});
-		await run.approvePlan();
-		await run.start(SPINE);
+	/** A sibling parked an hour ago, so its reminder is due. */
+	const parkSibling = () =>
 		appendRow(runPath(PARENT), {
 			at: new Date(Date.now() - HOUR).toISOString(),
 			child: WAVE1[0],
@@ -201,26 +246,70 @@ describe("worker wait deadline", () => {
 			attempt: 1,
 			data: { message: "Which way?" },
 		});
+	/** Runs `fn` with notifications on and `hang-notify` ending only when it is killed. */
+	const withHangingNotify = async (
+		fn: (signals: AbortSignal[]) => Promise<void>,
+	) => {
 		const signals: AbortSignal[] = [];
 		const restore = useSpawner((cmd, args, opts) => {
 			if (cmd !== "hang-notify") return spawnExec(cmd, args, opts);
-			if (opts?.signal) signals.push(opts.signal);
-			return new Promise(() => {});
+			const signal = opts?.signal;
+			if (signal) signals.push(signal);
+			return new Promise((resolve) => {
+				signal?.addEventListener("abort", () =>
+					resolve({ code: 137, stdout: "", stderr: "" }),
+				);
+			});
 		});
 		const notify = process.env.PORTIA_NOTIFY;
 		delete process.env.PORTIA_NOTIFY;
 		try {
-			const w = await within(
-				run.portia("worker", "wait", SPINE, "--parent", PARENT, "--poll", "1"),
-				30_000,
-			);
-			expect(w.settled).toBe(true);
-			if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
-			expect(signals.map((s) => s.aborted)).toEqual([true]);
+			await fn(signals);
 		} finally {
 			process.env.PORTIA_NOTIFY = notify;
 			restore();
 		}
+	};
+
+	it("sends and marks no reminder when too little of the wait is left", async () => {
+		run = await fixtureRun({
+			workers: { [SPINE]: { hang: "always" } },
+			workerFields: "waitMin: 0.05",
+			profile: 'notify: { onPark: "hang-notify", remindMin: 1 },',
+		});
+		await run.approvePlan();
+		await run.start(SPINE);
+		parkSibling();
+		const portia = run.portia;
+		await withHangingNotify(async (signals) => {
+			const w = await within(
+				portia("worker", "wait", SPINE, "--parent", PARENT, "--poll", "1"),
+				30_000,
+			);
+			expect(w.settled).toBe(true);
+			if (w.settled) expect(JSON.parse(w.value.out).status).toBe("stalled");
+			expect(signals).toEqual([]);
+			expect(existsSync(join(runPath(PARENT), REMINDERS))).toBe(false);
+		});
+	}, 180_000);
+
+	it("kills a hanging reminder and returns only once it has ended", async () => {
+		run = await fixtureRun({});
+		await run.approvePlan();
+		parkSibling();
+		await withHangingNotify(async (signals) => {
+			const r = await within(
+				remindWithin(100, runPath(PARENT), PARENT, {
+					onPark: "hang-notify",
+					remindMin: 1,
+				}),
+				10_000,
+			);
+			expect(r.settled).toBe(true);
+			expect(signals.map((s) => s.aborted)).toEqual([true]);
+			// The lock is released, so no reminding is left running.
+			expect(existsSync(join(runPath(PARENT), "notify.lock"))).toBe(false);
+		});
 	}, 180_000);
 
 	it("ends drive instead of starting another wait", async () => {

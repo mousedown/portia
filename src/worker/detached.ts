@@ -535,8 +535,8 @@ type ProbeCtx = {
 	/** Milliseconds any one command the probe runs may take before it is killed; 30 000 when unset. */
 	probeTimeoutMs?: number;
 	/**
-	 * When the caller stops waiting, on `now`'s clock: each command the probe runs is also cut
-	 * to the time left, plus a second.
+	 * When the caller stops waiting, on `now`'s clock: no command the probe runs lasts past it
+	 * by more than a second.
 	 */
 	deadline?: number;
 	procs?: Procs;
@@ -550,16 +550,18 @@ type ProbeCtx = {
 };
 
 /**
- * What a command gets beyond the time left before a deadline: enough to answer when it is
- * healthy, and it makes one that is cut short end after the deadline, never just before it.
+ * How far past a deadline the commands bound by it may run, all of them together: enough to
+ * answer when healthy, and it makes one that is cut short end after the deadline, never just
+ * before it.
  */
 const DEADLINE_GRACE_MS = 1_000;
 
 function commandTimeout(ctx: ProbeCtx): number {
 	const each = ctx.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
 	if (ctx.deadline === undefined) return each;
-	const left = Math.max(0, ctx.deadline - (ctx.now ?? Date.now)());
-	return Math.min(each, left + DEADLINE_GRACE_MS);
+	const left = ctx.deadline + DEADLINE_GRACE_MS - (ctx.now ?? Date.now)();
+	// Never 0, which may mean no limit at all.
+	return Math.max(1, Math.min(each, left));
 }
 
 export async function probe(rec: WorkerRecord, ctx: ProbeCtx): Promise<Probe> {
@@ -642,7 +644,8 @@ export function logTokens(log: string): number {
 
 /**
  * A finished or stalled worker's outcome, after stopping its process if it still runs;
- * undefined while it is alive. A stall is a failed outcome naming the reason. A failure
+ * undefined while it is alive, or may be: a stalled one whose identity cannot be read is
+ * neither stopped nor judged. A stall is a failed outcome naming the reason. A failure
  * that ends on the account's usage limit benches that account until it resets, and its
  * reason starts with `usage-limit:` so the retry goes to another account; one that ends
  * on the account not being logged in benches it until cleared, starting `not-logged-in:`.
@@ -660,6 +663,8 @@ export async function collect(
 	if (state.state === "alive") return undefined;
 	// A pid that may belong to another process is never signalled.
 	if (stoppable(rec, p, commandTimeout(ctx))) await p.stop(rec.pid);
+	else if (state.state === "stalled" && running(rec, p, commandTimeout(ctx)))
+		return undefined;
 	const text = state.state === "finished" ? finalText(rec) : undefined;
 	let outcome: ParseOutcome =
 		text === undefined

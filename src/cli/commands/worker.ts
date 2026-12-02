@@ -29,31 +29,31 @@ const USAGE =
 	"usage: portia worker start <KEY> --parent <PARENT> [--note-file <file>] | portia worker wait <KEY> --parent <PARENT> [--poll <seconds>]";
 
 /**
- * `remindQuietly` for at most `ms`: a notify command still running then is killed, and a
- * wait for the notify lock is left behind.
+ * The least time a wait must have left to send reminders: the notify lock is waited on for up
+ * to 30 s and cannot be cut short, so this leaves room for it and the commands after it.
  */
-async function remindWithin(
+const REMIND_MIN_LEFT_MS = 60_000;
+
+/**
+ * `remindQuietly`, killing any notify command still running after `ms`. It returns only once
+ * the reminding has ended, so nothing is marked or sent afterwards.
+ */
+export async function remindWithin(
 	ms: number,
 	dir: string,
 	parent: string,
 	notify: NotifySpec,
 ): Promise<void> {
 	const cut = new AbortController();
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const expired = new Promise<void>((resolve) => {
-		// A longer delay than a timer holds would fire at once.
-		timer = setTimeout(
-			() => {
-				cut.abort();
-				resolve();
-			},
-			Math.min(ms, 2 ** 31 - 1),
-		);
-	});
+	// A longer delay than a timer holds would fire at once.
+	const timer = setTimeout(() => cut.abort(), Math.min(ms, 2 ** 31 - 1));
 	const exec: Exec = (cmd, args, opts) =>
 		realExec(cmd, args, { ...opts, signal: cut.signal });
-	await Promise.race([remindQuietly(dir, parent, { exec, notify }), expired]);
-	clearTimeout(timer);
+	try {
+		await remindQuietly(dir, parent, { exec, notify });
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 export const workerCommand: Command = async (args, io) => {
@@ -197,7 +197,7 @@ export const workerCommand: Command = async (args, io) => {
 			return resultExit(stale);
 		}
 		const left = deadline - Date.now();
-		if (left > 0 && Date.now() - reminded >= 60_000) {
+		if (left >= REMIND_MIN_LEFT_MS && Date.now() - reminded >= 60_000) {
 			reminded = Date.now();
 			await remindWithin(left, dir, parent, notifySpec(profile));
 		}
@@ -207,7 +207,7 @@ export const workerCommand: Command = async (args, io) => {
 		// commands cut short to fit it.
 		const done =
 			seen.state === "finished" || !late
-				? await collect(rec, ctx, seen)
+				? await collect(rec, { ...ctx, deadline }, seen)
 				: undefined;
 		if (done) {
 			const applied = await applyResult(
@@ -280,7 +280,13 @@ export async function reconcileWorkers(
 			continue;
 		}
 		const done = await collect(rec, ctx, seen);
-		if (!done) continue;
+		if (!done) {
+			out[key] = {
+				state: "alive",
+				detail: `pid ${rec.pid} may still be working: its identity cannot be read`,
+			};
+			continue;
+		}
 		applied = true;
 		// The caller loaded the plan just now; `worker wait` reloads instead, as its own
 		// load may be hours old by the time the worker finishes.
