@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { accountsOf, pickAccount } from "../../core/accounts";
 import { type Exec, isDryRun, realExec } from "../../core/exec";
 import { EXIT, PortiaProblem } from "../../core/exit";
+import { runDir } from "../../core/rundir";
 import { readRows } from "../../core/runlog";
 import { deriveStates } from "../../core/state";
 import type { ParentPlan } from "../../core/types";
@@ -57,7 +58,7 @@ export async function remindWithin(
 }
 
 export const workerCommand: Command = async (args, io) => {
-	// A wait's deadline runs from here, so loading the profile and the plan counts toward it.
+	// A wait's deadline runs from here, so loading the profile counts toward it.
 	const began = Date.now();
 	const [sub, rawKey] = args;
 	const key = rawKey?.toUpperCase();
@@ -69,8 +70,10 @@ export const workerCommand: Command = async (args, io) => {
 		throw new PortiaProblem(
 			`portia worker needs workers.mode "detached" in the profile; it is "${profile.workers.mode}"`,
 		);
-	const loaded = await loadForCli(parent);
-	const { dir } = loaded;
+	// Only a start needs the plan. A wait does without it, so that its deadline never waits on
+	// the tracker.
+	const loaded = sub === "start" ? await loadForCli(parent) : undefined;
+	const dir = loaded ? loaded.dir : runDir(parent);
 	const rows = readRows(dir).rows;
 	const dispatched = rows
 		.filter((r) => r.child === key && r.stage === "dispatched")
@@ -87,7 +90,7 @@ export const workerCommand: Command = async (args, io) => {
 		accounts: accountsOf(profile.workers),
 	};
 
-	if (sub === "start") {
+	if (loaded) {
 		if (
 			rows.some(
 				(r) =>
@@ -204,14 +207,15 @@ export const workerCommand: Command = async (args, io) => {
 			await remindWithin(left, dir, parent, notifySpec(profile));
 		}
 		const seen = await probe(rec, { ...ctx, deadline });
-		// No application starts past the deadline: a stall seen then may rest on commands cut
-		// short to fit it, and a finished result is the next wait's to apply. One that has
-		// started runs to its end.
+		// Neither a stop nor an application starts past the deadline: a stall seen then may rest
+		// on commands cut short to fit it, and a finished result is the next wait's to apply. Once
+		// started, they run to their end and the outcome is applied, as a stopped worker would
+		// otherwise be left with nothing recorded.
 		const done =
 			Date.now() < deadline
 				? await collect(rec, { ...ctx, deadline }, seen)
 				: undefined;
-		if (done && Date.now() < deadline) {
+		if (done) {
 			const applied = await applyResult(
 				key,
 				parent,
@@ -290,8 +294,8 @@ export async function reconcileWorkers(
 			continue;
 		}
 		applied = true;
-		// The caller loaded the plan just now; `worker wait` reloads instead, as its own
-		// load may be hours old by the time the worker finishes.
+		// The caller loaded the plan just now; `worker wait` has none, and leaves applyResult
+		// to load it once the worker has finished.
 		const result = await applyResult(
 			key,
 			plan.key,

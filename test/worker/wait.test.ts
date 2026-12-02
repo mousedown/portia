@@ -1,8 +1,15 @@
-import { existsSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { remindWithin } from "../../src/cli/commands/worker";
+import { useTracker } from "../../src/cli/context";
 import { testProfile } from "../../src/core/config";
 import { type ExecOpts, spawnExec, useSpawner } from "../../src/core/exec";
 import { runPath } from "../../src/core/rundir";
@@ -12,7 +19,9 @@ import {
 	collect,
 	type Procs,
 	probe,
+	realProcs,
 	startWorker,
+	useProcs,
 	type WorkerRecord,
 } from "../../src/worker/detached";
 import {
@@ -273,6 +282,11 @@ describe("collecting a finished result", () => {
 	});
 });
 
+const resultRows = (child: string) =>
+	readRows(runPath(PARENT)).rows.filter(
+		(row) => row.child === child && row.stage === "result",
+	);
+
 describe("worker wait deadline", () => {
 	let run: Run | undefined;
 	afterEach(async () => {
@@ -372,8 +386,8 @@ describe("worker wait deadline", () => {
 	}, 180_000);
 
 	/**
-	 * A finished worker and waits of 12 s each; the first git command of theirs that `slow`
-	 * matches takes 13 s. Returns one wait's runner and the results recorded so far.
+	 * A finished worker and a wait of 12 s; the first git command of its that `slow` matches
+	 * takes 13 s. Returns the wait's runner and the results recorded so far.
 	 */
 	const slowGit = async (slow: (args: string[]) => boolean) => {
 		const r = await fixtureRun({ workerFields: "waitMin: 0.2" });
@@ -400,10 +414,7 @@ describe("worker wait deadline", () => {
 				restore();
 			}
 		};
-		const results = () =>
-			readRows(runPath(PARENT)).rows.filter(
-				(row) => row.child === SPINE && row.stage === "result",
-			);
+		const results = () => resultRows(SPINE);
 		return { wait, results };
 	};
 
@@ -415,13 +426,89 @@ describe("worker wait deadline", () => {
 		expect(results()).toHaveLength(1);
 	}, 180_000);
 
-	it("counts plan loading toward the deadline, leaving the result for the next wait", async () => {
-		const { wait, results } = await slowGit((args) => args[0] === "ls-files");
-		expect(await wait()).toBe("stalled");
-		expect(results()).toEqual([]);
-		// Only the first load was slow.
-		expect(await wait()).toBe("done");
-		expect(results()).toHaveLength(1);
+	it("loads no plan, and counts a slow profile load toward the deadline", async () => {
+		const r = await fixtureRun({ workerFields: "waitMin: 0.2" });
+		run = r;
+		await r.approvePlan();
+		await r.start(SPINE);
+		// The profile takes 13 s to load, the first time it is imported after this.
+		const config = join(r.repo, "portia.config.ts");
+		writeFileSync(
+			config,
+			`await new Promise((done) => setTimeout(done, 13_000));\n${readFileSync(config, "utf8")}`,
+		);
+		const tracked: string[] = [];
+		const restoreTracker = useTracker(
+			new Proxy(r.tracker, {
+				get(target, name) {
+					tracked.push(String(name));
+					const value = Reflect.get(target, name);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			}),
+		);
+		// `loadForCli` is what lists the repository's files.
+		let listings = 0;
+		const restore = useSpawner((cmd, args, opts) => {
+			if (cmd === "git" && args[0] === "ls-files") listings++;
+			return spawnExec(cmd, args, opts);
+		});
+		const wait = async () => {
+			const w = await within(
+				r.portia("worker", "wait", SPINE, "--parent", PARENT, "--poll", "1"),
+				60_000,
+			);
+			if (!w.settled) throw new Error("the wait did not return");
+			return JSON.parse(w.value.out).status as string;
+		};
+		const results = () => resultRows(SPINE);
+		try {
+			expect(await wait()).toBe("stalled");
+			expect(tracked).toEqual([]);
+			expect(listings).toBe(0);
+			expect(results()).toEqual([]);
+			// The next wait applies the result, which is what loads the plan.
+			expect(await wait()).toBe("done");
+			expect(listings).toBeGreaterThan(0);
+			expect(tracked.length).toBeGreaterThan(0);
+			expect(results()).toHaveLength(1);
+		} finally {
+			restore();
+			restoreTracker();
+		}
+	}, 180_000);
+
+	it("applies the outcome of a stop that runs past the deadline", async () => {
+		run = await fixtureRun({
+			workers: { [SPINE]: { hang: "always" } },
+			workerFields: "waitMin: 0.2, stallMin: 0.001",
+		});
+		await run.approvePlan();
+		await run.start(SPINE);
+		let stops = 0;
+		const restore = useProcs({
+			...realProcs,
+			cpu: () => 0,
+			// Takes longer than the whole wait.
+			async stop(pid) {
+				stops++;
+				await new Promise((done) => setTimeout(done, 13_000));
+				await realProcs.stop(pid);
+			},
+		});
+		try {
+			const w = await within(
+				run.portia("worker", "wait", SPINE, "--parent", PARENT, "--poll", "1"),
+				60_000,
+			);
+			expect(w.settled).toBe(true);
+			if (!w.settled) return;
+			expect(stops).toBe(1);
+			expect(JSON.parse(w.value.out).status).toBe("failed");
+			expect(resultRows(SPINE)).toMatchObject([{ status: "failed" }]);
+		} finally {
+			restore();
+		}
 	}, 180_000);
 
 	it("ends drive instead of starting another wait", async () => {
