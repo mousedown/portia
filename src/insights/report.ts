@@ -9,6 +9,8 @@ import {
 import { percent, type RunMetrics, runMetrics } from "../core/metrics";
 import type { RippleGlobs } from "../core/ripple";
 import type { Run } from "../core/runs";
+import { DECIDING } from "../core/state";
+import type { RunRow } from "../core/types";
 import {
 	type Classified,
 	DEFAULT_RIPPLE_GLOBS,
@@ -164,9 +166,22 @@ function gateFailures(run: Run): {
 	return { epic, wave };
 }
 
-/** The answers a run's parked children went on with: one row per answer round. */
-const roundsOf = (run: Run) =>
-	run.rows.filter((r) => r.stage === "decision" && r.data?.kind === "parked");
+/**
+ * The answers a run's parked children went on with, one per answer round: a park answered
+ * again before the child went on (a new answer replaces the earlier) is still one round,
+ * counted as the answer that stood.
+ */
+function roundsOf(run: Run): RunRow[] {
+	// Each child's last dispatch, result or land, by its place in the log: rows may share a time.
+	const parkOf = new Map<string, number>();
+	const rounds = new Map<string, RunRow>();
+	run.rows.forEach((r, i) => {
+		if (DECIDING.has(r.stage)) parkOf.set(r.child, i);
+		else if (r.stage === "decision" && r.data?.kind === "parked")
+			rounds.set(`${r.child}\u0000${parkOf.get(r.child) ?? -1}`, r);
+	});
+	return [...rounds.values()];
+}
 
 /** Each run's answer rounds per child, for runs with any, most rounds first. */
 export function runAnswerRounds(runs: Run[]): RunAnswerRounds[] {

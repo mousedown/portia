@@ -19,6 +19,7 @@ export const ResultSchema = z
 					question: z.string().min(1),
 					options: z.unknown().optional(),
 					recommended: z.unknown().optional(),
+					safeDefault: z.unknown().optional(),
 				}),
 			)
 			.min(1)
@@ -26,6 +27,8 @@ export const ResultSchema = z
 		// Unchecked here: a bad suggestion is dropped, and never fails the result.
 		options: z.unknown().optional(),
 		recommended: z.unknown().optional(),
+		// The worker's word that its recommendation is safe to take by default; only `true` counts.
+		safeDefault: z.unknown().optional(),
 		reason: z.string().min(1).optional(),
 		spec: z
 			.object({
@@ -57,7 +60,10 @@ export const ResultSchema = z
 	);
 
 /** A worker's result, with each question it asked when it asked any. */
-export type ParsedResult = WorkerResult & { questions?: Asked[] };
+export type ParsedResult = WorkerResult & {
+	questions?: Asked[];
+	safeDefault?: true;
+};
 
 export type ParseOutcome =
 	| { ok: true; result: ParsedResult }
@@ -87,13 +93,17 @@ export function parseResult(text: string, expectedChild: string): ParseOutcome {
 			ok: false,
 			error: `the result is for ${parsed.data.child}, expected ${expectedChild}`,
 		};
-	const { options, recommended, questions, ...result } = parsed.data;
-	const own = cleanOptions(options, recommended);
+	const { options, recommended, questions, safeDefault, ...result } =
+		parsed.data;
+	const safe = (v: unknown) =>
+		v === true ? { safeDefault: true as const } : {};
+	const own = { ...cleanOptions(options, recommended), ...safe(safeDefault) };
 	const asked: Asked[] = [
 		...(result.question ? [{ question: result.question, ...own }] : []),
 		...(questions ?? []).map((q) => ({
 			question: q.question.trim(),
 			...cleanOptions(q.options, q.recommended),
+			...safe(q.safeDefault),
 		})),
 	].filter(
 		(a, i, all) =>

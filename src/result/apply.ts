@@ -17,7 +17,12 @@ import {
 	recommendedAnswers,
 } from "../questions/earlier";
 import type { ParseOutcome } from "./parse";
-import { describeBlockers, type Sibling, splitOutside } from "./ripples";
+import {
+	describeBlockers,
+	namesSibling,
+	type Sibling,
+	splitOutside,
+} from "./ripples";
 
 export interface ApplyCtx {
 	exec: Exec;
@@ -160,16 +165,25 @@ export async function applyOutcome(
 		if (status === "parked" && r.options && message === r.question)
 			suggested = { options: r.options, recommended: r.recommended };
 		if (status === "parked" && r.question && message === r.question)
-			asked = r.questions ?? [{ question: r.question, ...suggested }];
+			asked = r.questions ?? [
+				{
+					question: r.question,
+					...suggested,
+					...(r.safeDefault ? { safeDefault: r.safeDefault } : {}),
+				},
+			];
 	}
-	const rows = asked.length ? readRows(ctx.dir).rows : [];
-	const ruled = asked.length
-		? answerByRule(asked, knownAnswers(ctx.dir, { rows, except: key }), {
+	// A park naming a sibling waits on that sibling's landing, which drive settles itself:
+	// neither an earlier answer nor a default may move the child past it.
+	const own = siblingFree(message, key, ctx.siblings) ? asked : [];
+	const rows = own.length ? readRows(ctx.dir).rows : [];
+	const ruled = own.length
+		? answerByRule(own, knownAnswers(ctx.dir, { rows, except: key }), {
 				rows,
 				child: key,
 			})
 		: undefined;
-	const defaultAt = defaultDeadline(asked, ctx.profile.questions);
+	const defaultAt = defaultDeadline(own, ctx.profile.questions);
 	const dup = await withLock(
 		ctx.dir,
 		async () => {
@@ -216,6 +230,10 @@ export async function applyOutcome(
 		);
 	return { status, duplicate: false, outside, message };
 }
+
+/** Whether a park's text names no other child of the wave, by key or by a path it owns. */
+const siblingFree = (text: string, key: string, siblings: Sibling[] = []) =>
+	!siblings.some((s) => s.key !== key && namesSibling(text, s));
 
 /**
  * When an unanswered park takes the worker's recommendations: `defaultAfterMinutes` from

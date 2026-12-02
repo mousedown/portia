@@ -39,7 +39,12 @@ const decisions = (dir: string) =>
 	readRows(dir).rows.filter((r) => r.stage === "decision");
 
 const greeting = [
-	{ question: "Which greeting?", options: ["Hi", "Hello"], recommended: 1 },
+	{
+		question: "Which greeting?",
+		options: ["Hi", "Hello"],
+		recommended: 1,
+		safeDefault: true,
+	},
 ];
 
 describe("takeDefault", () => {
@@ -95,7 +100,12 @@ describe("takeDefault", () => {
 	it("answers several questions together, each with its recommendation", () => {
 		const dir = parked([
 			...greeting,
-			{ question: "Shout?", options: ["Yes", "No"], recommended: 1 },
+			{
+				question: "Shout?",
+				options: ["Yes", "No"],
+				recommended: 1,
+				safeDefault: true,
+			},
 		]);
 		expect(takeDefault(dir, "GH-3", AFTER)?.answer).toBe(
 			"- Which greeting? Answer: Hello\n- Shout? Answer: No",

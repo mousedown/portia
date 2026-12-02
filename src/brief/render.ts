@@ -128,7 +128,7 @@ export function claimSection(owned: Map<string, string>): string {
  * How a worker asks: every open question in one park, each with the answer it recommends,
  * since each park costs a restart and a recommendation is what a default takes.
  */
-export const QUESTIONS_SECTION = `\n## Questions\n\nEach park waits on a person and then restarts you from scratch, so park at most once: do everything you can without the answers first, then return every open question in that one result. One question goes in \`question\`; several go in \`"questions":[{"question":"<one question>","options":["<a short answer>","<another>"],"recommended":<the index you recommend>}]\` in its place. Give every question \`options\` and the one you \`recommended\`: the run may take your recommendation when no one answers in time. Never ask again what an answer you were given already settles.\n`;
+export const QUESTIONS_SECTION = `\n## Questions\n\nEach park waits on a person and then restarts you from scratch, so park at most once: do everything you can without the answers first, then return every open question in that one result. One question goes in \`question\`; several go in \`"questions":[{"question":"<one question>","options":["<a short answer>","<another>"],"recommended":<the index you recommend>,"safeDefault":true}]\` in its place. Give every question \`options\` and the one you \`recommended\`. Add \`"safeDefault":true\` only where taking your recommendation spends no money, widens no permission or path you may change, and can be undone: the run may then take it when no one answers in time; without it the question waits on the person. Never ask again what an answer you were given already settles.\n`;
 
 export function briefVars(
 	plan: ParentPlan,

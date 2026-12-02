@@ -5,6 +5,7 @@ import { waitOf } from "../core/park";
 import { spineResult } from "../core/signoff";
 import { DECIDING } from "../core/state";
 import type { ChildState, RunRow } from "../core/types";
+import { namesSibling, PATH_IN_TEXT } from "../result/ripples";
 
 /** What one Portia command printed and its exit code, run in this process. */
 export interface Called {
@@ -126,14 +127,6 @@ export interface Sibling {
 	touches: string[];
 }
 
-const PATH_IN_TEXT = /(?:^|[\s`'"(<[])((?:[\w.-]+\/)+[\w.-]+)/g;
-
-const names = (text: string, s: Sibling) => {
-	if (text.includes(s.key)) return true;
-	const theirs = picomatch(s.touches, { dot: true });
-	return [...text.matchAll(PATH_IN_TEXT)].some((m) => !!m[1] && theirs(m[1]));
-};
-
 function inFlight(rows: RunRow[], key: string): boolean {
 	const last = rows
 		.filter((r) => r.child === key && DECIDING.has(r.stage))
@@ -167,7 +160,9 @@ function settledBySibling(
 	const landedAt = new Map(
 		rows.filter((r) => r.stage === "landed").map((r) => [r.child, r.at]),
 	);
-	const named = siblings.filter((s) => s.key !== child && names(text, s));
+	const named = siblings.filter(
+		(s) => s.key !== child && namesSibling(text, s),
+	);
 	const fresh = (claim ? siblings : named).filter(
 		(s) => s.key !== child && (landedAt.get(s.key) ?? "") > since,
 	);

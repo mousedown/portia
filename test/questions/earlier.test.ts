@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { testProfile } from "../../src/core/config";
 import { RUN_REPO_FILE } from "../../src/core/run-repo";
 import { appendRow, readRows } from "../../src/core/runlog";
 import type { Run } from "../../src/core/runs";
@@ -19,7 +20,9 @@ import {
 	sameQuestion,
 } from "../../src/questions/earlier";
 import { recordQuestions } from "../../src/questions/questions";
+import { applyOutcome } from "../../src/result/apply";
 import { askedText, parseResult } from "../../src/result/parse";
+import { fakeExec } from "../helpers/fake-exec";
 
 const home = () => mkdtempSync(join(tmpdir(), "portia-earlier-"));
 
@@ -78,6 +81,45 @@ describe("knownAnswers", () => {
 		expect(known.map((k) => [k.run, k.question, k.answer])).toEqual([
 			["GH-1", "Ship on Friday?", "No."],
 			["GH-90", "Which greeting?", "Say hello."],
+		]);
+	});
+
+	it("leaves out pre-run answers a script gave, keeping the person's", () => {
+		const h = home();
+		const now = run(h, "GH-1", "app");
+		const earlier = run(h, "GH-90", "app");
+		writeFileSync(
+			join(earlier, "questions.json"),
+			JSON.stringify([
+				{
+					id: "GH-90/open-1",
+					kind: "open",
+					question: "Ship on Friday?",
+					answer: "Yes.",
+				},
+				{
+					id: "GH-91/open-1",
+					child: "GH-91",
+					kind: "open",
+					question: "Which font?",
+					answer: "Serif.",
+				},
+			]),
+		);
+		appendRow(earlier, {
+			child: "GH-90",
+			attempt: 0,
+			stage: "decision",
+			status: "answer",
+			data: {
+				kind: "question",
+				by: "eval",
+				answer: "Yes.",
+				why: "Ship on Friday?",
+			},
+		});
+		expect(knownAnswers(now, { home: h }).map((k) => k.question)).toEqual([
+			"Which font?",
 		]);
 	});
 
@@ -179,9 +221,22 @@ describe("recommendedAnswers", () => {
 					question: "Which greeting?",
 					options: ["Hi", "Hello"],
 					recommended: 1,
+					safeDefault: true,
 				},
 			]),
 		).toEqual([{ question: "Which greeting?", answer: "Hello" }]);
+	});
+
+	it("takes none the worker did not mark safe to take by default", () => {
+		expect(
+			recommendedAnswers([
+				{
+					question: "Which greeting?",
+					options: ["Hi", "Hello"],
+					recommended: 1,
+				},
+			]),
+		).toBeUndefined();
 	});
 
 	it("takes none when a question has no recommendation", () => {
@@ -203,12 +258,30 @@ describe("recommendedAnswers", () => {
 			"May I grant the bot write permissions?",
 			"Delete the old table?",
 			"Run the migration on production?",
+			"Should I remove the legacy users table?",
+			"May I edit src/core/config.ts outside my touches?",
+			"Overwrite the generated fixtures?",
 		])
 			expect(
 				recommendedAnswers([
-					{ question, options: ["Yes", "No"], recommended: 0 },
+					{
+						question,
+						options: ["Yes", "No"],
+						recommended: 0,
+						safeDefault: true,
+					},
 				]),
 			).toBeUndefined();
+		expect(
+			recommendedAnswers([
+				{
+					question: "How should old rows be handled?",
+					options: ["Keep them", "Delete them"],
+					recommended: 1,
+					safeDefault: true,
+				},
+			]),
+		).toBeUndefined();
 	});
 });
 
@@ -303,11 +376,19 @@ describe("answer rounds in insights", () => {
 		status: "answer",
 		data: { kind: "parked", by },
 	});
-	const runOf = (
-		key: string,
-		children: string[],
-		rows: ReturnType<typeof row>[],
-	) =>
+	/** A park and the answer it went on with: one round. */
+	const park = (child: string, by: string) => [
+		{
+			at: "2026-10-01T09:00:00.000Z",
+			child,
+			attempt: 1,
+			stage: "result" as const,
+			status: "parked",
+			data: { message: "Which greeting?" },
+		},
+		row(child, by),
+	];
+	const runOf = (key: string, children: string[], rows: object[]) =>
 		({
 			key,
 			dir: "",
@@ -318,9 +399,13 @@ describe("answer rounds in insights", () => {
 		runOf(
 			"GH-1",
 			["GH-2", "GH-3"],
-			[row("GH-2", "person"), row("GH-3", "rule"), row("GH-3", "person")],
+			[
+				...park("GH-2", "person"),
+				...park("GH-3", "rule"),
+				...park("GH-3", "person"),
+			],
 		),
-		runOf("GH-5", ["GH-6"], [row("GH-6", "default")]),
+		runOf("GH-5", ["GH-6"], park("GH-6", "default")),
 		runOf("GH-7", ["GH-8"], []),
 	];
 
@@ -348,6 +433,18 @@ describe("answer rounds in insights", () => {
 		expect(answerRounds([runOf("GH-7", ["GH-8"], [])], 1)).toBeUndefined();
 	});
 
+	it("counts a park answered again before the child went on as one round, by the answer that stood", () => {
+		const replaced = runOf(
+			"GH-1",
+			["GH-2"],
+			[...park("GH-2", "default"), row("GH-2", "person")],
+		);
+		expect(answerRounds([replaced], 1)).toMatchObject({
+			rounds: 1,
+			byDefault: 0,
+		});
+	});
+
 	it("names runs and children only in the detail", () => {
 		const plain = insights(runs());
 		expect(plain.totals.answerRounds?.rounds).toBe(4);
@@ -358,5 +455,101 @@ describe("answer rounds in insights", () => {
 		expect(text).not.toContain("GH-1 —");
 		const detailed = renderInsights(insights(runs(), true));
 		expect(detailed).toContain("GH-1 — 3 round(s): GH-3 2, GH-2 1");
+	});
+});
+
+describe("applying a parked result", () => {
+	const setup = () => {
+		const h = home();
+		const dir = run(h, "GH-1");
+		writeFileSync(
+			join(dir, "env-GH-3.json"),
+			JSON.stringify({
+				worktree: "/wt/GH-3",
+				branch: "portia/GH-3",
+				db: "d",
+				port: 1,
+				envFile: "/x",
+			}),
+		);
+		answered(dir, "GH-4", "Which greeting?", "Hello.");
+		const { exec } = fakeExec((c) =>
+			c.args[0] === "rev-parse"
+				? { stdout: "abc1234fff\n" }
+				: c.args[0] === "diff"
+					? { stdout: "" }
+					: undefined,
+		);
+		const onPark = vi.fn(async () => undefined);
+		return {
+			dir,
+			onPark,
+			ctx: {
+				exec,
+				profile: {
+					...testProfile(),
+					questions: { defaultAfterMinutes: 30 },
+				},
+				dir,
+				parent: "GH-1",
+				tracker: { comment: async () => undefined },
+				touches: ["src/a/**"],
+				siblings: [{ key: "GH-5", touches: ["src/b/**"] }],
+				attempt: 1,
+				requestedModel: "sonnet",
+				onPark,
+			},
+		};
+	};
+	const parkedOn = (question: string) => ({
+		ok: true as const,
+		result: {
+			child: "GH-3",
+			status: "parked" as const,
+			head: "abc1234",
+			gates: { task: "pass" as const, exit: "pass" as const },
+			evidence: {},
+			question,
+			options: ["Hi", "Hello"],
+			recommended: 1,
+			safeDefault: true as const,
+		},
+	});
+
+	it("answers a question settled earlier by rule, and tells no one", async () => {
+		const s = setup();
+		await applyOutcome(parkedOn("Which greeting?"), "GH-3", s.ctx);
+		const last = readRows(s.dir).rows.at(-1);
+		expect(last).toMatchObject({
+			child: "GH-3",
+			stage: "decision",
+			data: { kind: "parked", by: "rule", answer: "Hello." },
+		});
+		expect(s.onPark).not.toHaveBeenCalled();
+	});
+
+	it("leaves a question naming a sibling to wait on it: no rule, no default", async () => {
+		for (const question of [
+			"Which greeting? GH-5 decides it.",
+			"Which greeting? It lives in src/b/greet.ts.",
+		]) {
+			const s = setup();
+			answered(s.dir, "GH-4", question, "Hello.");
+			await applyOutcome(parkedOn(question), "GH-3", s.ctx);
+			const rows = readRows(s.dir).rows.filter((r) => r.child === "GH-3");
+			expect(rows.map((r) => r.stage)).toEqual(["result"]);
+			expect(rows[0]?.data?.defaultAt).toBeUndefined();
+			expect(s.onPark).toHaveBeenCalledOnce();
+		}
+	});
+
+	it("sets a default deadline only for a question the worker marked safe", async () => {
+		const s = setup();
+		const { safeDefault: _, ...unsafe } = parkedOn("Shout?").result;
+		await applyOutcome({ ok: true, result: unsafe }, "GH-3", s.ctx);
+		expect(readRows(s.dir).rows.at(-1)?.data?.defaultAt).toBeUndefined();
+		const t = setup();
+		await applyOutcome(parkedOn("Shout?"), "GH-3", t.ctx);
+		expect(typeof readRows(t.dir).rows.at(-1)?.data?.defaultAt).toBe("string");
 	});
 });

@@ -11,6 +11,11 @@ export interface Asked {
 	question: string;
 	options?: string[];
 	recommended?: number;
+	/**
+	 * The worker's word that taking `recommended` spends no money, widens no permission and
+	 * can be undone. Without it the question never takes a default: it waits on the person.
+	 */
+	safeDefault?: true;
 }
 
 /** An answer a person gave, and where: the run, and the child that asked when one did. */
@@ -46,7 +51,8 @@ export const sameQuestion = (q: string) =>
  */
 export function answersIn(dir: string, rows?: RunRow[]): KnownAnswer[] {
 	const run = basename(dir);
-	const parked = (rows ?? readRows(dir).rows).flatMap((r) => {
+	const all = rows ?? readRows(dir).rows;
+	const parked = all.flatMap((r) => {
 		if (
 			r.stage !== "decision" ||
 			r.data?.kind !== "parked" ||
@@ -59,8 +65,9 @@ export function answersIn(dir: string, rows?: RunRow[]): KnownAnswer[] {
 			? [{ question, answer, run, child: r.child, at: r.at }]
 			: [];
 	});
+	const scripted = scriptedBeforeRun(all);
 	const asked = (readQuestions(dir) ?? []).flatMap((q) =>
-		q.answer
+		q.answer && !scripted.has(scriptKey(q.child ?? "", q.question, q.answer))
 			? [
 					{
 						question: q.question,
@@ -72,6 +79,30 @@ export function answersIn(dir: string, rows?: RunRow[]): KnownAnswer[] {
 			: [],
 	);
 	return [...parked, ...asked];
+}
+
+const scriptKey = (child: string, question: string, answer: string) =>
+	`${child}\u0000${sameQuestion(question)}\u0000${answer.trim()}`;
+
+/**
+ * The pre-run answers a script gave rather than a person: `portia eval-answer questions`
+ * writes the same answer to questions.json and logs it as a decision by "eval". The epic's
+ * own questions are logged under the epic's key, so the key is matched without the child too.
+ */
+function scriptedBeforeRun(rows: RunRow[]): Set<string> {
+	const out = new Set<string>();
+	for (const r of rows)
+		if (
+			r.stage === "decision" &&
+			r.data?.kind === "question" &&
+			r.data?.by !== "person"
+		) {
+			const q = str(r.data.why);
+			const a = str(r.data.answer);
+			out.add(scriptKey(r.child, q, a));
+			out.add(scriptKey("", q, a));
+		}
+	return out;
 }
 
 function repoOfRun(dir: string): string | undefined {
@@ -170,15 +201,17 @@ export const quoted = (answers: RuleAnswer[]) =>
 	}));
 
 /**
- * Questions a default answer must never settle: anything that spends money, widens a
- * permission or cannot be undone waits on the person whatever the profile says.
+ * Questions a default answer must never settle, whatever the worker says of them: anything
+ * that reads as spending money, widening a permission or the paths a child may change, or
+ * doing what cannot be undone waits on the person whatever the profile says.
  */
 const NEVER_DEFAULT =
-	/\b(spend|spending|cost|costs|pay|paid|payment|purchase|billing|budget|price|charge|permissions?|grant|privilege|sudo|credentials?|secrets?|api key|allowlist|delete|drop|destroy|irreversible|undo|undone|force[- ]push|migrat\w*|production|deploy\w*|publish\w*)\b/i;
+	/\b(spend\w*|costs?|pay\w*|paid|purchas\w*|billing|bill|budget|price\w*|charge\w*|invoice\w*|subscri\w*|licen[cs]e\w*|permissions?|permit\w*|grant\w*|privileg\w*|sudo|root|admin\w*|access|credentials?|secrets?|tokens?|api[- ]?keys?|allowlist\w*|touches|outside|scope|sensitive|delete\w*|deleting|remov\w*|drop\w*|destroy\w*|wipe\w*|purg\w*|truncat\w*|overwrit\w*|irreversibl\w*|undo\w*|undone|revert\w*|rewrit\w*|force[- ]?push\w*|reset|rebase|merg\w*|migrat\w*|production|prod|deploy\w*|releas\w*|publish\w*|send\w*|email\w*|notif\w*|external|data)\b/i;
 
 /**
- * The worker's recommended answer to each of `asked`, when every one has one and none is
- * barred from a default; undefined otherwise.
+ * The worker's recommended answer to each of `asked`, when every one has one, the worker
+ * marked every one safe to take by default, and none reads as barred from a default;
+ * undefined otherwise, so the person decides.
  */
 export function recommendedAnswers(
 	asked: Asked[],
@@ -188,7 +221,13 @@ export function recommendedAnswers(
 	for (const a of asked) {
 		const pick =
 			a.recommended === undefined ? undefined : a.options?.[a.recommended];
-		if (!pick || NEVER_DEFAULT.test(a.question)) return undefined;
+		if (
+			!pick ||
+			a.safeDefault !== true ||
+			NEVER_DEFAULT.test(a.question) ||
+			NEVER_DEFAULT.test(pick)
+		)
+			return undefined;
 		out.push({ question: a.question, answer: pick });
 	}
 	return out;
