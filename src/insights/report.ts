@@ -9,12 +9,15 @@ import {
 import { percent, type RunMetrics, runMetrics } from "../core/metrics";
 import type { RippleGlobs } from "../core/ripple";
 import type { Run } from "../core/runs";
+import { DECIDING } from "../core/state";
+import type { RunRow } from "../core/types";
 import {
 	type Classified,
 	DEFAULT_RIPPLE_GLOBS,
 	firstFailingStep,
 	wastedAttempts,
 } from "./classify";
+import { type KindTotal, missesByKind, readMisses, repoOf } from "./misses";
 
 export interface EpicGateFailure {
 	step: string;
@@ -47,8 +50,11 @@ export interface Totals {
 	reworkShare: { tokens: number; minutes: number };
 	epicGateFailures: number;
 	waveGateFailures: number;
+	/** Runs in which a wave gate ran at least once, so "caught none" is told from "never ran". */
+	waveGateRuns: number;
 	decisions: RunMetrics["decisions"];
 	decisionsPerChild: number;
+	answerRounds?: AnswerRounds;
 	gateFailures: { step: string; count: number }[];
 	caught: Record<CatchPoint, number>;
 	epicGate: EpicGateFailure[];
@@ -60,6 +66,10 @@ export interface Detail {
 	attempts: (Classified & { answer?: string })[];
 	epicGate: (EpicGateFailure & Located)[];
 	waveGate: (WaveGateFailure & Located)[];
+	/** Per run, each wave gate it ran; empty when none did. */
+	waveGates: RunWaveGates[];
+	/** Each run with answer rounds, per child, most rounds first. */
+	answerRounds?: RunAnswerRounds[];
 }
 
 /** The parked cause split by what the park was on. */
@@ -69,11 +79,68 @@ export interface ParkTotal {
 	tokens: number;
 }
 
+/** One wave gate a run ran: the wave it followed, the steps that ran, and whether it passed. */
+export interface WaveGateRan {
+	wave: number;
+	steps: string[];
+	ok: boolean;
+}
+
+/** Whether a run's wave gate ran at all, so "caught nothing" is told apart from "never ran". */
+export interface RunWaveGates {
+	run: string;
+	ran: WaveGateRan[];
+}
+
+/** One run's answer rounds: each answer that let a parked child go on, per child. */
+export interface RunAnswerRounds {
+	run: string;
+	rounds: number;
+	/** Children with at least one round, most rounds first. */
+	children: { child: string; rounds: number }[];
+}
+
+/**
+ * Answer rounds over the runs: every answer a parked child went on with, whoever gave it.
+ * `byRule` came from an earlier answer and `byDefault` from the worker's recommendation.
+ */
+export interface AnswerRounds {
+	rounds: number;
+	byRule: number;
+	byDefault: number;
+	/** Rounds answered by rule as a share of all rounds, in percent. */
+	ruleShare: number;
+	/** Rounds per child over every child of the runs. */
+	perChild: number;
+	/** The most rounds in one run, and for one child, so a run with many stands out. */
+	mostInRun: number;
+	mostForChild: number;
+}
+
 export interface Insights {
 	totals: Totals;
 	causes: CauseTotal[];
 	parks: ParkTotal[];
+	/** What got past the child review, by kind per repository; absent when none is recorded. */
+	misses?: { repo: string; kinds: KindTotal[] }[];
 	detail?: Detail;
+}
+
+function waveGatesRan(run: Run): RunWaveGates {
+	const ran = run.rows.flatMap((r) =>
+		r.stage === "wave-gate" && r.data?.wave !== undefined
+			? [
+					{
+						wave: Number(r.data.wave),
+						steps: (Array.isArray(r.data.steps) ? r.data.steps : []).map(
+							(s: { name?: unknown }) => String(s?.name),
+						),
+						ok: r.status === "pass",
+					},
+				]
+			: [],
+	);
+	return { run: run.key, ran };
 }
 
 function gateFailures(run: Run): {
@@ -97,6 +164,62 @@ function gateFailures(run: Run): {
 			wave.push({ ...failure, wave: Number(r.data?.wave) });
 	}
 	return { epic, wave };
+}
+
+/**
+ * The answers a run's parked children went on with, one per answer round: a park answered
+ * again before the child went on (a new answer replaces the earlier) is still one round,
+ * counted as the answer that stood.
+ */
+function roundsOf(run: Run): RunRow[] {
+	// Each child's last dispatch, result or land, by its place in the log: rows may share a time.
+	const parkOf = new Map<string, number>();
+	const rounds = new Map<string, RunRow>();
+	run.rows.forEach((r, i) => {
+		if (DECIDING.has(r.stage)) parkOf.set(r.child, i);
+		else if (r.stage === "decision" && r.data?.kind === "parked")
+			rounds.set(`${r.child}\u0000${parkOf.get(r.child) ?? -1}`, r);
+	});
+	return [...rounds.values()];
+}
+
+/** Each run's answer rounds per child, for runs with any, most rounds first. */
+export function runAnswerRounds(runs: Run[]): RunAnswerRounds[] {
+	return runs
+		.flatMap((run) => {
+			const counts = new Map<string, number>();
+			for (const r of roundsOf(run))
+				counts.set(r.child, (counts.get(r.child) ?? 0) + 1);
+			const children = [...counts]
+				.map(([child, rounds]) => ({ child, rounds }))
+				.sort((a, b) => b.rounds - a.rounds || a.child.localeCompare(b.child));
+			const rounds = children.reduce((s, c) => s + c.rounds, 0);
+			return rounds ? [{ run: run.key, rounds, children }] : [];
+		})
+		.sort((a, b) => b.rounds - a.rounds || a.run.localeCompare(b.run));
+}
+
+/** Answer rounds over `runs` of `children` children in all; undefined when there were none. */
+export function answerRounds(
+	runs: Run[],
+	children: number,
+): AnswerRounds | undefined {
+	const per = runAnswerRounds(runs);
+	const rounds = per.reduce((s, r) => s + r.rounds, 0);
+	if (!rounds) return undefined;
+	const all = runs.flatMap(roundsOf);
+	const byRule = all.filter((r) => r.data?.by === "rule").length;
+	return {
+		rounds,
+		byRule,
+		byDefault: all.filter((r) => r.data?.by === "default").length,
+		ruleShare: percent(byRule, rounds),
+		perChild: children ? Math.round((rounds / children) * 100) / 100 : 0,
+		mostInRun: per[0]?.rounds ?? 0,
+		mostForChild: Math.max(
+			...per.flatMap((r) => r.children.map((c) => c.rounds)),
+		),
+	};
 }
 
 const causeId = (w: Classified) =>
@@ -159,7 +282,9 @@ export function insights(
 	const gates = runs.map(gateFailures);
 	const epic = gates.flatMap((g) => g.epic);
 	const wave = gates.flatMap((g) => g.wave);
+	const waveGates = runs.map(waveGatesRan);
 	const children = runs.reduce((s, r) => s + r.plan.children.length, 0);
+	const answers = answerRounds(runs, children);
 	const tokens = sum((m) => m.tokens);
 	const workMinutes = Math.round(sum((m) => m.workMinutes) * 10) / 10;
 	const rework = {
@@ -205,11 +330,13 @@ export function insights(
 		},
 		epicGateFailures: epic.length,
 		waveGateFailures: wave.length,
+		waveGateRuns: waveGates.filter((g) => g.ran.length).length,
 		decisions,
 		decisionsPerChild: children
 			? Math.round(((decisions.signoffs + decisions.parks) / children) * 100) /
 				100
 			: 0,
+		...(answers ? { answerRounds: answers } : {}),
 		gateFailures: [...steps]
 			.map(([step, count]) => ({ step, count }))
 			.sort((a, b) => b.count - a.count || a.step.localeCompare(b.step)),
@@ -221,10 +348,20 @@ export function insights(
 			children,
 		})),
 	};
+	const recorded = runs.flatMap((r) => {
+		const found = readMisses(r.dir);
+		const repo = repoOf(r.dir);
+		return repo && found.length ? [{ run: r.key, repo, misses: found }] : [];
+	});
+	const misses = [...missesByKind(recorded)].map(([repo, kinds]) => ({
+		repo,
+		kinds,
+	}));
 	return {
 		totals,
 		causes: rankCauses(wasted),
 		parks: parkTotals(wasted),
+		...(misses.length ? { misses } : {}),
 		...(detailed
 			? {
 					detail: {
@@ -232,6 +369,8 @@ export function insights(
 						attempts: wasted,
 						epicGate: epic,
 						waveGate: wave,
+						waveGates,
+						...(answers ? { answerRounds: runAnswerRounds(runs) } : {}),
 					},
 				}
 			: {}),
@@ -277,17 +416,36 @@ export function renderInsights(r: Insights): string {
 		for (const p of parks)
 			lines.push(`  ${p.on} — ${p.count} attempt(s), ${n(p.tokens)} tokens`);
 	}
-	if (t.waveGate.length) {
-		lines.push("", "Wave gate");
-		for (const w of t.waveGate)
-			lines.push(
+	const a = t.answerRounds;
+	if (a)
+		lines.push(
+			"",
+			"Answer rounds",
+			`  ${a.rounds} round(s) · ${a.perChild} per child · most in one run ${a.mostInRun} · most for one child ${a.mostForChild}`,
+			`  answered by rule ${a.byRule} (${a.ruleShare}%) · by default ${a.byDefault}`,
+		);
+	for (const run of r.detail?.answerRounds ?? [])
+		lines.push(
+			`  ${run.run} — ${run.rounds} round(s): ${run.children.map((c) => `${c.child} ${c.rounds}`).join(", ")}`,
+		);
+	lines.push(
+		"",
+		"Wave gate",
+		`  ran in ${t.waveGateRuns} of ${t.runs} run(s)`,
+		...t.waveGate.map(
+			(w) =>
 				`  wave ${w.wave} failed at ${w.step}, covering ${w.children} child(ren)`,
-			);
-	}
+		),
+	);
 	lines.push("", "Epic gate");
 	if (!t.epicGate.length) lines.push("  no failures");
 	for (const e of t.epicGate)
 		lines.push(`  failed at ${e.step}, covering ${e.children} child(ren)`);
+	for (const m of r.misses ?? []) {
+		lines.push("", `Missed by the child review: ${m.repo}`);
+		for (const k of m.kinds)
+			lines.push(`  ${k.kind} — ${k.count} miss(es), ${k.epics} epic(s)`);
+	}
 	lines.push(
 		"",
 		"Where caught",
@@ -307,6 +465,12 @@ export function renderInsights(r: Insights): string {
 				`  ${a.run} ${a.child} attempt ${a.attempt}: ${what} — ${n(a.tokens)} tokens, ${a.minutes} min`,
 			);
 		}
+		for (const g of r.detail.waveGates)
+			lines.push(
+				g.ran.length
+					? `  ${g.run} wave gates: ${g.ran.map((w) => `wave ${w.wave} ${w.ok ? "passed" : "failed"} (${w.steps.join(", ") || "no steps"})`).join("; ")}`
+					: `  ${g.run} wave gates: none ran`,
+			);
 		for (const w of r.detail.waveGate)
 			lines.push(
 				`  ${w.run} wave ${w.wave} gate failed at ${w.step}, ${w.at} (${w.children} child(ren))`,

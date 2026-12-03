@@ -443,6 +443,60 @@ describe("probe and collect", () => {
 		});
 	});
 
+	it("the process identity is read again when the first read fails", () => {
+		const s = started();
+		let calls = 0;
+		const procs: Procs = {
+			...s.procs,
+			identity: () => (++calls < 3 ? undefined : "Sat Nov 14 05:46:37 2026"),
+		};
+		const rec = startWorker(
+			{
+				dir: s.dir,
+				key: "ACME-3",
+				attempt: 1,
+				role: "child",
+				model: "sonnet",
+				worktree: "/wt/ACME-3",
+				brief: "b",
+				workers: testProfile().workers,
+				denyRules: [],
+			},
+			procs,
+			() => T0,
+		);
+		expect(rec.proc).toBe("Sat Nov 14 05:46:37 2026");
+	});
+
+	it("a record without an identity is never recorded as stalled while its pid runs, however quiet its log", async () => {
+		const s = started();
+		const procs: Procs = { ...s.procs, identity: () => undefined };
+		const ctx = (now: number) => ({ ...at(s, now), procs });
+		expect(await probe(s.rec, ctx(T0 + 5 * MIN))).toEqual({ state: "alive" });
+		expect(await probe(s.rec, ctx(T0 + 46 * MIN))).toEqual({ state: "alive" });
+	});
+
+	it("a record without an identity whose pid now holds a process started long after the worker is not running", async () => {
+		const s = started();
+		const procs: Procs = {
+			...s.procs,
+			identity: () => "Thu Jan  1 11:30:00 2026",
+		};
+		const rec: WorkerRecord = { ...s.rec, proc: undefined };
+		expect(running(rec, procs)).toBe(false);
+		expect((await probe(rec, { ...at(s, T0 + 5 * MIN), procs })).state).toBe(
+			"stalled",
+		);
+	});
+
+	it("a quiet record without an identity is collected without signalling its pid", async () => {
+		const s = started();
+		const procs: Procs = { ...s.procs, identity: () => undefined };
+		const c = await collect(s.rec, { ...at(s, T0 + 46 * MIN), procs });
+		expect(c).toBeUndefined();
+		expect(s.stopped).toEqual([]);
+	});
+
 	it("a pid now held by a different process is not the worker: it is dead, and is never signalled", async () => {
 		const s = started();
 		const rec: WorkerRecord = { ...s.rec, proc: "Thu Jan  1 10:00:00 2026" };

@@ -337,6 +337,25 @@ describe("runArm", () => {
 		expect(readLedger(root)).toEqual([]);
 	});
 
+	it("adds one Portia run a call once that run has planned the tracker", async () => {
+		const f = fake([1, 1, 1]);
+		const r = await runArm({
+			...opts(f.run),
+			stopIfWorse: false,
+			gh: (cmd, o) =>
+				tracker([
+					{
+						title: "ACME-501: Manifest",
+						body: f.calls.length ? "```plan\nwave: 1\n```" : "Ticket.",
+					},
+				])(cmd, o),
+		});
+		expect(f.calls).toEqual([1]);
+		expect(r.ran).toHaveLength(1);
+		expect(r.refused).toContain("eval reset");
+		expect(readLedger(root)).toHaveLength(1);
+	});
+
 	it("--stop-if-worse stops after one repeat that scores below the baseline", async () => {
 		for (const [n, passRate] of [0.875, 1, 1].entries())
 			save(

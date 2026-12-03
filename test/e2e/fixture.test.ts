@@ -251,6 +251,13 @@ it(
 			status: "landed",
 		});
 		await ok("integration", "sync", PARENT);
+		// The profile names no waveGate, so the epic gate's steps gate wave 0 before wave 1 starts.
+		s = await status();
+		expect(s.ready).toEqual([]);
+		expect(JSON.parse(await ok("gate", "wave", PARENT))).toMatchObject({
+			ok: true,
+			wave: 0,
+		});
 		s = await status();
 		expect(s).toMatchObject({ code: 0, ready: WAVE1 });
 

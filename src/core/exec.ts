@@ -14,6 +14,8 @@ export interface ExecOpts {
 	input?: string;
 	/** Kill the command (and anything it started) after this long; it then exits 124. */
 	timeoutMs?: number;
+	/** Kills the command's process group when it aborts, as `timeoutMs` does when it runs out. */
+	signal?: AbortSignal;
 	/**
 	 * Keep only about this many trailing characters of stdout and of stderr, for a
 	 * command whose output only matters for its last lines (a gate step, a review).
@@ -71,7 +73,13 @@ function release() {
 
 export const spawnExec: Exec = (cmd, args, opts = {}) =>
 	new Promise((resolve, reject) => {
-		const timed = opts.timeoutMs !== undefined;
+		if (opts.signal?.aborted)
+			return resolve({
+				code: 130,
+				stdout: "",
+				stderr: "aborted before it started",
+			});
+		const timed = opts.timeoutMs !== undefined || opts.signal !== undefined;
 		if (timed) hold();
 		// `error` and `close` can both fire, and a spawn that throws fires neither.
 		let held = timed;
@@ -93,8 +101,13 @@ export const spawnExec: Exec = (cmd, args, opts = {}) =>
 		}
 		const group = timed ? child.pid : undefined;
 		if (group !== undefined) groups.add(group);
+		const abort = () => {
+			if (group !== undefined) killGroup(group);
+			else child.kill("SIGKILL");
+		};
 		const done = () => {
 			clearTimeout(timer);
+			opts.signal?.removeEventListener("abort", abort);
 			if (group !== undefined) groups.delete(group);
 			letGo();
 		};
@@ -109,6 +122,8 @@ export const spawnExec: Exec = (cmd, args, opts = {}) =>
 						if (group !== undefined) killGroup(group);
 						else child.kill("SIGKILL");
 					}, opts.timeoutMs);
+		if (opts.signal?.aborted) abort();
+		else opts.signal?.addEventListener("abort", abort, { once: true });
 		// Trimmed only once the buffer is twice the cap, so trimming stays cheap.
 		const keep = opts.keepTail;
 		const bound = (s: string) =>

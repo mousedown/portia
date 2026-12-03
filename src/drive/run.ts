@@ -15,6 +15,7 @@ import { resumeCommand } from "../cli/commands/resume";
 import { workerCommand } from "../cli/commands/worker";
 import { cliContext, loadForCli } from "../cli/context";
 import { approveTouches } from "../core/approvals";
+import { realExec } from "../core/exec";
 import { PortiaProblem } from "../core/exit";
 import { waitOf } from "../core/park";
 import { appendRow, readRows } from "../core/runlog";
@@ -27,15 +28,21 @@ import {
 	scheduleOf,
 } from "../core/state";
 import type { ChildState, ParentPlan, RunRow } from "../core/types";
-import { readEpic } from "../land/integration";
+import { withLock } from "../gate/lock";
+import { LAND_LOCK, readEpic } from "../land/integration";
+import { notifySpec } from "../notify/park";
+import { notifyStall } from "../notify/stall";
 import type { Coupling } from "../plan/coupling";
 import type { ResumeAction } from "../resume/resume";
 import {
+	nextDefault,
+	releaseDueDefaults,
 	scriptPark,
 	scriptPlan,
 	scriptQuestions,
 	scriptSpecs,
 } from "./answers";
+import { recordStall } from "./stall";
 import {
 	type Called,
 	call,
@@ -377,15 +384,21 @@ export async function drive(parent: string): Promise<DriveResult> {
 		// returns ends the drive, once every land under way has finished.
 		const busy = new Map<
 			string,
-			{ kind: "land" | "wait"; done: Promise<void> }
+			{
+				kind: "land" | "wait";
+				done: Promise<void>;
+				since: number;
+				abort: AbortController;
+			}
 		>();
 		let ended: Stop | undefined;
 		const background = (
 			child: string,
 			kind: "land" | "wait",
-			work: () => Promise<Stop | undefined>,
+			work: (signal: AbortSignal) => Promise<Stop | undefined>,
 		) => {
-			const done = work()
+			const abort = new AbortController();
+			const done = work(abort.signal)
 				.then(
 					(stop) => {
 						if (stop) ended ??= stop;
@@ -398,17 +411,104 @@ export async function drive(parent: string): Promise<DriveResult> {
 					},
 				)
 				.finally(() => busy.delete(child));
-			busy.set(child, { kind, done });
+			busy.set(child, { kind, done, since: Date.now(), abort });
 		};
-		const settle = () => Promise.race([...busy.values()].map((b) => b.done));
+		// Wake at least this often, so resume runs again and lands what is ready even when
+		// one job never finishes.
+		const SETTLE_TICK_MS = 60_000;
+		// How long a cancelled land gets to write its outcome before drive returns.
+		const CANCEL_GRACE_MS = 10_000;
+		// How long drive waits on land.lock for a push or merge it never kills, before it
+		// returns and leaves that land to finish; resume records its outcome.
+		const LAND_LOCK_WAIT_MS = 3 * 60_000;
+		const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+		// Sooner than the tick when a job reaches the profile's limit before it.
+		// Sooner still when a held park's default comes due at `until`.
+		const nextWake = (until?: number) => {
+			const limit = profile.stall.jobMinutes * 60_000;
+			const now = Date.now();
+			let wake = Math.min(SETTLE_TICK_MS, (until ?? Infinity) - now);
+			for (const b of busy.values())
+				wake = Math.min(wake, Math.max(0, b.since + limit - now));
+			return Math.max(wake, 1);
+		};
+		const settle = async (until?: number) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const tick = new Promise<void>((r) => {
+				timer = setTimeout(r, nextWake(until));
+			});
+			try {
+				await Promise.race([...[...busy.values()].map((b) => b.done), tick]);
+			} finally {
+				clearTimeout(timer);
+			}
+		};
+		const jobs = () =>
+			[...busy].map(([child, b]) => ({ child, kind: b.kind, since: b.since }));
+		// The stop for a job busy past the profile's limit.
+		const overdue = (): Stop | undefined => {
+			const now = Date.now();
+			const limit = profile.stall.jobMinutes * 60_000;
+			const slow = jobs().find((j) => now - j.since >= limit);
+			return slow
+				? {
+						kind: "error",
+						message: `${slow.child}: the ${slow.kind} job has been busy for ${Math.round((now - slow.since) / 60_000)} minutes, past stall.jobMinutes (${profile.stall.jobMinutes})`,
+					}
+				: undefined;
+		};
 		let landedHere = false;
 		let epicRan = false;
 		// Never return with a land half done; a worker wait is safe to leave, its worker goes on.
 		const finish = async (stop: Stop) => {
+			// A land past the profile's limit never ends: leave it rather than hang on it.
+			const limit = profile.stall.jobMinutes * 60_000;
+			const cancelled: string[] = [];
+			const stillMerging: string[] = [];
 			await Promise.all(
-				[...busy.values()].filter((b) => b.kind === "land").map((b) => b.done),
+				[...busy]
+					.filter(([, b]) => b.kind === "land")
+					.map(async ([child, b]) => {
+						let timer: ReturnType<typeof setTimeout> | undefined;
+						const expiry = new Promise<"expired">((r) => {
+							timer = setTimeout(
+								() => r("expired"),
+								Math.max(1, b.since + limit - Date.now()),
+							);
+						});
+						try {
+							if ((await Promise.race([b.done, expiry])) !== "expired") return;
+							// Past the limit: cancel it, and give it a moment to write its outcome.
+							cancelled.push(child);
+							b.abort.abort();
+							const grace = sleep(CANCEL_GRACE_MS).then(() => "grace" as const);
+							if ((await Promise.race([b.done, grace])) !== "grace") return;
+							// Still running: it may be mid push or merge, which hold land.lock.
+							try {
+								await withLock(dir, async () => {}, {
+									name: LAND_LOCK,
+									pollMs: 200,
+									timeoutMs: LAND_LOCK_WAIT_MS,
+								});
+							} catch {
+								stillMerging.push(child);
+							}
+						} finally {
+							clearTimeout(timer);
+						}
+					}),
 			);
-			const final = ended ?? stop;
+			let final = ended ?? stop;
+			if (cancelled.length && final.kind === "error")
+				final = {
+					...final,
+					message: `${final.message}; cancelled the land of ${cancelled.join(", ")}`,
+				};
+			if (stillMerging.length && final.kind === "error")
+				final = {
+					...final,
+					message: `${final.message}; ${stillMerging.join(", ")} still holds land.lock mid push or merge, left running`,
+				};
 			if (landedHere && !epicRan) {
 				const g = await call(ledgerCommand, [plan.key]);
 				step(
@@ -424,6 +524,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 			finish({ kind: "failed", child, step: at, reason });
 		let slotsFull = false;
 		const sensitive = picomatch(profile.sensitiveGlobs, { dot: true });
+		const notifyCtx = { exec: realExec, notify: notifySpec(profile) };
 		let seen = readRows(dir).rows.length;
 		let stuck: string | undefined;
 		const args = (child: string, ...extra: string[]) => [
@@ -445,6 +546,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 
 			const rows = readRows(dir).rows;
 			dropAnswered(held, rows);
+			releaseDueDefaults(held, rows);
 			for (const r of rows.slice(seen))
 				if (r.stage === "result")
 					step(
@@ -455,6 +557,12 @@ export async function drive(parent: string): Promise<DriveResult> {
 						r.attempt,
 					);
 			seen = rows.length;
+			// The stall sentinel: names what holds ready work, and releases soft holds once.
+			const stall = recordStall(
+				{ plan, rows, dir, profile, busy: jobs() },
+				Date.now(),
+			);
+			if (stall) await notifyStall(plan.key, stall, notifyCtx);
 			const states = deriveStates(plan, rows, scheduleOf(profile));
 			const move = nextMove({
 				plan,
@@ -468,10 +576,18 @@ export async function drive(parent: string): Promise<DriveResult> {
 				sensitive,
 			});
 
+			// A stop on parks that each take their default: wait for the earliest, noticing an
+			// answer from the person or a finished job meanwhile, rather than stop.
+			const until =
+				move.do === "stop" && move.stop.kind === "parked"
+					? nextDefault(held, rows)
+					: undefined;
+
 			// A move that wrote nothing to the log, taken twice running, would be taken forever.
-			// Settling is waiting on work already under way, which always ends.
+			// Settling is waiting on work already under way, or on a deadline, which always ends.
 			const key = JSON.stringify(move);
-			if (move.do !== "settle" && stuck === `${key}@${rows.length}`)
+			const waiting = move.do === "settle" || until !== undefined;
+			if (!waiting && stuck === `${key}@${rows.length}`)
 				return await finish({
 					kind: "error",
 					message: `drive made no progress at ${move.do}: ${key}`,
@@ -480,10 +596,21 @@ export async function drive(parent: string): Promise<DriveResult> {
 
 			switch (move.do) {
 				case "stop":
-					return await finish(move.stop);
-				case "settle":
-					await settle();
+				case "settle": {
+					if (move.do === "stop" && until === undefined)
+						return await finish(move.stop);
+					const late = overdue();
+					if (late) {
+						// A job may have finished in the moment it came due: let it settle, and
+						// stop only if the same stop still stands.
+						await sleep(0);
+						const still = !ended && overdue();
+						if (still) return await finish(still);
+						break;
+					}
+					await settle(until);
 					break;
+				}
 				case "hold": {
 					held.set(move.child, move.stop);
 					// An amendment worker needs no one to start it: start it now, so its diff is
@@ -550,8 +677,8 @@ export async function drive(parent: string): Promise<DriveResult> {
 					});
 				}
 				case "land":
-					background(move.child, "land", async () => {
-						const l = await call(landCommand, args(move.child));
+					background(move.child, "land", async (signal) => {
+						const l = await call(landCommand, args(move.child), signal);
 						slotsFull = false;
 						if (l.json?.status === "landed") {
 							step(
@@ -689,7 +816,9 @@ export async function drive(parent: string): Promise<DriveResult> {
 							...args(move.child, "--poll", WAIT_POLL_SECONDS),
 						]);
 						slotsFull = false;
-						if (w.code === 11 && !w.json)
+						// "stalled" is a wait past its deadline: its worker still runs, so another
+						// wait would only start the deadline over. An applied result never says it.
+						if (w.code === 11 && (!w.json || w.json.status === "stalled"))
 							return {
 								kind: "failed",
 								child: move.child,

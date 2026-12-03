@@ -615,7 +615,7 @@ describe("the hooks the spine scaffolds", () => {
 			...briefVars(p, pricing, env, "d"),
 		});
 		expect(brief).toMatch(
-			/park\.\n\n## Hooks\n\n.+\n\n- src\/surcharge\/rules\.ts.+\n\n(## If a spec you own cannot pass\n\n.+\n\n)?## Evidence/,
+			/park\.\n\n## Hooks\n\n.+\n\n- src\/surcharge\/rules\.ts.+\n\n(## If a spec you own cannot pass\n\n.+\n\n)?## Questions\n\n.+\n\n## Evidence/,
 		);
 	});
 });

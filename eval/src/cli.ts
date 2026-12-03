@@ -13,8 +13,10 @@
 //   bun run eval rescore suites/v1/suite.json --arm portia --epic ACME-400 --n 2  -> scored from disk, nothing run
 //   bun run eval reset suites/v1/suite.json --epic ACME-400 [--yes]  -> the tracker as filed, dry run without --yes
 //   bun run eval void suites/v1/suite.json --arm portia --epic ACME-400 --n 1 --reason "…"  -> left out of report, compare and cache
+//   EVAL_ISSUE_REPO=owner/repo bun run eval void …      -> also files an issue with the run's log
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { spawnExec } from "./arms/claude";
 import {
 	allowance,
 	changelogTokens,
@@ -31,7 +33,7 @@ import { rescore } from "./rescore";
 import { applyReset, loadProfile, resetPlan } from "./reset";
 import { ARMS, type ArmRun, runArm } from "./run";
 import { findEpic, loadSuite, loadTickets } from "./suite";
-import { voidRun } from "./void";
+import { fileIssueOnce, voidRun } from "./void";
 
 const USAGE = `usage: eval run <suite.json> --arm <${Object.keys(ARMS).join("|")}> --epic KEY [--repeat N] [--n N] [--fresh] [--stop-if-worse] [--iteration I]
        eval preflight <suite.json> --arm A --epic KEY
@@ -142,8 +144,9 @@ if (cmd === "arms") {
 		);
 	}
 } else if (cmd === "drain") {
-	// One queued run at a time, oldest first. The first one the ceiling refuses stays at
-	// the head of the queue, with the rest behind it, for the next scheduled drain.
+	// One queued run at a time, oldest first. The first one refused (the ceiling, or a
+	// planned tracker) stays at the head of the queue, with the rest behind it, for the next
+	// scheduled drain.
 	const queue = readQueue(root);
 	while (queue.length) {
 		const q = queue[0];
@@ -249,17 +252,22 @@ if (cmd === "arms") {
 	const n = Number(flag("--n"));
 	const reason = flag("--reason");
 	if (!file || !armName || !epic || !(n > 0) || !reason) fail(USAGE);
-	const x = voidRun({
+	const target = {
 		root,
 		suite: loadSuite(file).version,
 		arm: armOf(armName).name,
 		epic,
 		n,
-		reason,
-	});
+	};
+	const x = voidRun({ ...target, reason });
 	console.log(
 		JSON.stringify({ arm: x.arm, epic: x.epic, n: x.n, void: x.void }),
 	);
+	const issues = process.env.EVAL_ISSUE_REPO;
+	if (issues) {
+		const url = await fileIssueOnce(target, issues, spawnExec);
+		if (url) console.error(url);
+	}
 } else if (cmd === "compare") {
 	const file = rest[0] ?? fail(USAGE);
 	const before = flag("--before") ?? fail(USAGE);

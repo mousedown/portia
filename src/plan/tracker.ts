@@ -43,6 +43,17 @@ export interface Tracker {
 	/** Records "blocked is blocked by blocker" once; idempotent. No-op under dry run. */
 	link(blocker: string, blocked: string): Promise<void>;
 	issueRef?(key: string): Promise<string>;
+	/** Files a new issue and returns its key; a tracker that cannot leaves it out. No-op under dry run. */
+	createIssue?(o: {
+		summary: string;
+		description: string;
+		labels?: string[];
+	}): Promise<string>;
+	/** The issues carrying every one of `labels`; `open` (the default) leaves out finished ones. */
+	searchIssues?(o: {
+		labels?: string[];
+		open?: boolean;
+	}): Promise<TrackerIssue[]>;
 }
 
 type Env = Record<string, string | undefined>;

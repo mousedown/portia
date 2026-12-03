@@ -5,6 +5,7 @@ import { waitOf } from "../core/park";
 import { spineResult } from "../core/signoff";
 import { DECIDING } from "../core/state";
 import type { ChildState, RunRow } from "../core/types";
+import { namesSibling, PATH_IN_TEXT } from "../result/ripples";
 
 /** What one Portia command printed and its exit code, run in this process. */
 export interface Called {
@@ -20,12 +21,17 @@ export interface Called {
  * PortiaProblem is the command's exit 11, as `runCli` maps it; anything else is drive
  * breaking, and propagates so drive stops rather than retrying the step.
  */
-export async function call(cmd: Command, args: string[]): Promise<Called> {
+export async function call(
+	cmd: Command,
+	args: string[],
+	signal?: AbortSignal,
+): Promise<Called> {
 	const out: string[] = [];
 	const err: string[] = [];
 	const io = {
 		out: (s: string) => out.push(s),
 		err: (s: string) => err.push(s),
+		...(signal ? { signal } : {}),
 	};
 	let code: number;
 	try {
@@ -121,14 +127,6 @@ export interface Sibling {
 	touches: string[];
 }
 
-const PATH_IN_TEXT = /(?:^|[\s`'"(<[])((?:[\w.-]+\/)+[\w.-]+)/g;
-
-const names = (text: string, s: Sibling) => {
-	if (text.includes(s.key)) return true;
-	const theirs = picomatch(s.touches, { dot: true });
-	return [...text.matchAll(PATH_IN_TEXT)].some((m) => !!m[1] && theirs(m[1]));
-};
-
 function inFlight(rows: RunRow[], key: string): boolean {
 	const last = rows
 		.filter((r) => r.child === key && DECIDING.has(r.stage))
@@ -162,7 +160,9 @@ function settledBySibling(
 	const landedAt = new Map(
 		rows.filter((r) => r.stage === "landed").map((r) => [r.child, r.at]),
 	);
-	const named = siblings.filter((s) => s.key !== child && names(text, s));
+	const named = siblings.filter(
+		(s) => s.key !== child && namesSibling(text, s),
+	);
 	const fresh = (claim ? siblings : named).filter(
 		(s) => s.key !== child && (landedAt.get(s.key) ?? "") > since,
 	);
@@ -305,7 +305,7 @@ export function childNext(
 	if (wait?.kind === "question")
 		return { next: "ask", attempt: wait.attempt, question: wait.text };
 	if (wait?.kind === "limit") return { next: "limit", text: wait.text };
-	if (answer) return { next: "restart", note: str(answer.data?.answer) };
+	if (answer) return { next: "restart", note: answerNote(answer) };
 	if (state === "parked") return { next: "none" };
 	const decided = after
 		.filter((r) => r.stage === "decision" && r.data?.kind === "failure")
@@ -318,6 +318,25 @@ export function childNext(
 			str(last?.stage === "result" ? last.data?.message : last?.data?.reason) ||
 			`${child} failed`,
 	};
+}
+
+/**
+ * What a restarted child is told of its answer: the answer, and where it came from when
+ * no one gave it just now (an earlier answer to the same question, or its own recommendation).
+ */
+export function answerNote(decision: RunRow): string {
+	const answer = str(decision.data?.answer);
+	if (decision.data?.by === "rule") {
+		const from = (
+			(decision.data.sources as { run?: unknown; child?: unknown }[]) ?? []
+		)
+			.map((s) => [str(s?.run), str(s?.child)].filter(Boolean).join(" "))
+			.filter(Boolean);
+		return `${answer}\n\n(Taken from the answer the person gave to the same question on ${[...new Set(from)].join(", ") || "an earlier run"}.)`;
+	}
+	if (decision.data?.by === "default")
+		return `${answer}\n\n(No one answered by ${str(decision.data.defaultAt)}, so the run took your own recommendation.)`;
+	return answer;
 }
 
 /** Parks in a row on one head that drive answers from the script; the next goes to the person. */

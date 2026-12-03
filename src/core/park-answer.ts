@@ -1,8 +1,18 @@
+import { withLockSync } from "../gate/lock";
 import { PortiaProblem } from "./exit";
 import { answerable, waitOf } from "./park";
 import { appendRow, readRows } from "./runlog";
 import { DECIDING } from "./state";
 import type { RunRow } from "./types";
+
+/**
+ * The run directory's lock for deciding a park: whoever reads what a child waits on and
+ * then records an answer holds it for both, so a default never lands on an answer recorded
+ * since it looked.
+ */
+export const ANSWERS_LOCK = "answers.lock";
+export const underAnswersLock = <T>(dir: string, fn: () => T): T =>
+	withLockSync(dir, fn, { name: ANSWERS_LOCK });
 
 /**
  * Records the person's answer to a parked child. `onlyWaitingSince` is for a caller that
@@ -13,6 +23,15 @@ export function recordParkAnswer(
 	key: string,
 	answer: string,
 	o: { onlyWaitingSince?: string } = {},
+): void {
+	underAnswersLock(dir, () => record(dir, key, answer, o));
+}
+
+function record(
+	dir: string,
+	key: string,
+	answer: string,
+	o: { onlyWaitingSince?: string },
 ): void {
 	const rows = readRows(dir).rows.filter((r) => r.child === key);
 	if (o.onlyWaitingSince !== undefined) {

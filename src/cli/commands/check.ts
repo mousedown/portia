@@ -35,6 +35,11 @@ export const checkCommand: Command = async (args, io) => {
 	];
 	for (const f of all)
 		io.out(`${f.level.padEnd(5)}  ${f.rule.padEnd(12)} ${f.message}`);
+	// Off by choice (`waveGate: { steps: [] }`) or with no epic gate steps to run between waves.
+	if (!profile.waveGate)
+		io.out(
+			`${"info".padEnd(5)}  ${"wave-gate".padEnd(12)} the profile has no wave gate: waves follow each other ungated, and integration failures surface only at the epic gate`,
+		);
 	const errors = all.filter((f) => f.level === "error").length;
 	io.out(
 		errors

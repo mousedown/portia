@@ -169,6 +169,8 @@ export default {
 			},
 		],
 	},
+	// Off, so the tests on this profile see waves follow each other ungated.
+	waveGate: { steps: [] },
 	allowedIncidental: ["bun.lock"],
 	sensitiveGlobs: ["**/payments/**", "**/auth/**", "**/billing/**"],
 	design: { pass: 0.02, fail: 0.1, personas: {} },
