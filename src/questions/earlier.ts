@@ -256,7 +256,7 @@ export const quoted = (answers: RuleAnswer[]) =>
  * doing what cannot be undone waits on the person whatever the profile says.
  */
 const NEVER_DEFAULT =
-	/\b(spend\w*|costs?|pay\w*|paid|purchas\w*|billing|bill|budget|price\w*|charge\w*|invoice\w*|subscri\w*|licen[cs]e\w*|permissions?|permit\w*|grant\w*|privileg\w*|sudo|root|admin\w*|access|credentials?|secrets?|tokens?|api[- ]?keys?|allowlist\w*|touches|outside|scope|sensitive|delete\w*|deleting|remov\w*|drop\w*|destroy\w*|wipe\w*|purg\w*|truncat\w*|overwrit\w*|irreversibl\w*|undo\w*|undone|revert\w*|rewrit\w*|force[- ]?push\w*|reset|rebase|merg\w*|migrat\w*|production|prod|deploy\w*|releas\w*|publish\w*|send\w*|email\w*|notif\w*|external|data)\b/i;
+	/\b(spend\w*|spent|costs?|pay\w*|paid|purchas\w*|buy\w*|bought|billing|bill|budget|price\w*|charge\w*|invoice\w*|subscri\w*|licen[cs]e\w*|permissions?|permit\w*|grant\w*|privileg\w*|sudo|root|admin\w*|access|credentials?|secrets?|tokens?|api[- ]?keys?|allowlist\w*|touches|outside|scope|sensitive|delete\w*|deleting|remov\w*|drop\w*|destroy\w*|wipe\w*|purg\w*|truncat\w*|overwrit\w*|irreversibl\w*|undo\w*|undone|revert\w*|rewrit\w*|force[- ]?push\w*|reset|rebase|merg\w*|migrat\w*|production|prod|deploy\w*|releas\w*|publish\w*|send\w*|email\w*|notif\w*|external|data)\b/i;
 
 /**
  * The worker's recommended answer to each of `asked`, when every one has one, the worker

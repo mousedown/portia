@@ -310,6 +310,19 @@ describe("answerByRule", () => {
 		expect(
 			answerByRule([{ question: "Where should the report go?" }], widening),
 		).toBeUndefined();
+		// A plain yes to buying something is still a spending decision.
+		expect(
+			answerByRule(
+				[{ question: "Should I buy another runner?" }],
+				[
+					{
+						question: "Should I buy another runner?",
+						answer: "Yes",
+						run: "GH-9",
+					},
+				],
+			),
+		).toBeUndefined();
 		// One such question holds the whole batch for the person.
 		expect(
 			answerByRule(
