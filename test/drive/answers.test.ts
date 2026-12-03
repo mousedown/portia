@@ -2,6 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ANSWERS_LOCK, recordParkAnswer } from "../../src/core/park-answer";
 import { appendRow, readRows } from "../../src/core/runlog";
 import type { RunRow } from "../../src/core/types";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../../src/drive/answers";
 import { answerNote } from "../../src/drive/steps";
 import type { Stop } from "../../src/drive/types";
+import { withLock } from "../../src/gate/lock";
 
 const DUE = "2026-10-01T10:00:00.000Z";
 const AFTER = Date.parse("2026-10-01T10:00:01.000Z");
@@ -82,6 +84,25 @@ describe("takeDefault", () => {
 		const dir = parked(greeting);
 		expect(takeDefault(dir, "GH-3", BEFORE)).toBeUndefined();
 		expect(decisions(dir)).toEqual([]);
+	});
+
+	it("takes its default under the answers lock, so it never lands on an answer being recorded", async () => {
+		const dir = parked(greeting);
+		// Held by another call chain, as a writer mid-answer would hold it.
+		let free = () => {};
+		const held = withLock(
+			dir,
+			() => new Promise<void>((done) => (free = done)),
+			{ name: ANSWERS_LOCK },
+		);
+		expect(() => takeDefault(dir, "GH-3", AFTER)).toThrow(/lock/);
+		expect(() => recordParkAnswer(dir, "GH-3", "Hi")).toThrow(/lock/);
+		free();
+		await held;
+		expect(decisions(dir)).toEqual([]);
+		recordParkAnswer(dir, "GH-3", "Hi");
+		expect(takeDefault(dir, "GH-3", AFTER)).toBeUndefined();
+		expect(decisions(dir).map((r) => r.data?.by)).toEqual(["person"]);
 	});
 
 	it("takes nothing without a deadline: the profile left defaults off", () => {

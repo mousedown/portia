@@ -202,7 +202,8 @@ function stillFits(a: Asked, answer: string): boolean {
 
 /**
  * The earlier answer to each of `asked`, when every one has one; undefined when any has
- * none, its earlier answer is none of the options offered now, or was answered by rule
+ * none, its earlier answer is none of the options offered now, the question or that answer
+ * reads as barred from a default (below), or was answered by rule
  * for this child already (the answer did not settle it, so the person decides this time). Within the run `o.run`, an answer counts only when this
  * child asked it or no child did: a sibling's answer settled the sibling's own part.
  */
@@ -223,6 +224,9 @@ export function answerByRule(
 			(k) => covers(k) && sameQuestion(k.question) === q,
 		);
 		if (!source || !stillFits(a, source.answer)) return undefined;
+		// An earlier yes covered that occasion only: the person approves each of these afresh.
+		if (NEVER_DEFAULT.test(a.question) || NEVER_DEFAULT.test(source.answer))
+			return undefined;
 		out.push({ question: a.question, answer: source.answer, source });
 	}
 	return out;
@@ -247,7 +251,7 @@ export const quoted = (answers: RuleAnswer[]) =>
 	}));
 
 /**
- * Questions a default answer must never settle, whatever the worker says of them: anything
+ * Questions neither a default nor an earlier answer may settle, whatever the worker says of them: anything
  * that reads as spending money, widening a permission or the paths a child may change, or
  * doing what cannot be undone waits on the person whatever the profile says.
  */

@@ -4,6 +4,8 @@ import type { WorkerResult } from "../core/types";
 import { type Asked, sameQuestion } from "../questions/earlier";
 
 const Gate = z.enum(["pass", "fail"]);
+/** A question with something in it: whitespace alone asks nothing, so it is no park. */
+const Question = z.string().regex(/\S/, "a question cannot be blank");
 export const ResultSchema = z
 	.object({
 		child: z.string().regex(/^[A-Z][A-Z0-9]+-\d+$/),
@@ -11,12 +13,12 @@ export const ResultSchema = z
 		head: z.string().regex(/^[0-9a-f]{7,40}$/),
 		gates: z.object({ task: Gate, exit: Gate }),
 		evidence: z.record(z.string(), z.string()),
-		question: z.string().min(1).optional(),
+		question: Question.optional(),
 		// Every open question at once, each with its own suggestions: one park for them all.
 		questions: z
 			.array(
 				z.object({
-					question: z.string().min(1),
+					question: Question,
 					options: z.unknown().optional(),
 					recommended: z.unknown().optional(),
 					safeDefault: z.unknown().optional(),

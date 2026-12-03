@@ -288,6 +288,40 @@ describe("answerByRule", () => {
 		).toHaveLength(1);
 	});
 
+	it("asks the person again when the question, or its earlier answer, widens scope, spends or cannot be undone", () => {
+		const widening = [
+			{
+				question: "May it change files outside its touches?",
+				answer: "Yes, this once.",
+				run: "GH-9",
+			},
+			{
+				question: "Where should the report go?",
+				answer: "Publish it to production.",
+				run: "GH-9",
+			},
+		];
+		expect(
+			answerByRule(
+				[{ question: "May it change files outside its touches?" }],
+				widening,
+			),
+		).toBeUndefined();
+		expect(
+			answerByRule([{ question: "Where should the report go?" }], widening),
+		).toBeUndefined();
+		// One such question holds the whole batch for the person.
+		expect(
+			answerByRule(
+				[
+					{ question: "Should it shout?" },
+					{ question: "May it change files outside its touches?" },
+				],
+				[...known, ...widening],
+			),
+		).toBeUndefined();
+	});
+
 	it("answers a child's question by rule once: asked again, it goes to the person", () => {
 		const dir = run(home(), "GH-1");
 		appendRow(dir, {
@@ -460,6 +494,19 @@ describe("a result asking several questions", () => {
 			{ question: "Shout?" },
 		]);
 		expect(out.result.options).toBeUndefined();
+	});
+
+	it("refuses a park whose questions hold a blank one, alone or in a batch", () => {
+		for (const questions of [
+			[{ question: "   " }],
+			[{ question: "Shout?" }, { question: "\n\t" }],
+		])
+			expect(
+				parseResult(JSON.stringify({ ...base, questions }), "GH-3").ok,
+			).toBe(false);
+		expect(
+			parseResult(JSON.stringify({ ...base, question: "  " }), "GH-3").ok,
+		).toBe(false);
 	});
 
 	it("reads one question in `questions` as the plain `question` it always was", () => {
