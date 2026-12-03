@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { evalAnswerCommand } from "../cli/commands/eval-answer";
 import { waitOf } from "../core/park";
+import { underAnswersLock } from "../core/park-answer";
 import { PLAN_FILE } from "../core/plan-snapshot";
 import { runPath } from "../core/rundir";
 import { appendRow, readRows } from "../core/runlog";
@@ -108,23 +109,27 @@ export function takeDefault(
 	child: string,
 	now = Date.now(),
 ): { answer: string; defaultAt: string } | undefined {
-	const p = pendingDefault(readRows(dir).rows, child);
-	if (!p || p.due > now) return undefined;
-	const answer = answerText(p.picks);
-	appendRow(dir, {
-		child,
-		attempt: p.wait.attempt,
-		stage: "decision",
-		status: "answer",
-		data: {
-			kind: "parked",
-			by: "default",
-			answer,
-			why: p.wait.text,
-			defaultAt: p.defaultAt,
-		},
+	// Looked up and recorded under the lock an answer is recorded under: one given in between
+	// would otherwise be replaced by this default.
+	return underAnswersLock(dir, () => {
+		const p = pendingDefault(readRows(dir).rows, child);
+		if (!p || p.due > now) return undefined;
+		const answer = answerText(p.picks);
+		appendRow(dir, {
+			child,
+			attempt: p.wait.attempt,
+			stage: "decision",
+			status: "answer",
+			data: {
+				kind: "parked",
+				by: "default",
+				answer,
+				why: p.wait.text,
+				defaultAt: p.defaultAt,
+			},
+		});
+		return { answer, defaultAt: p.defaultAt };
 	});
-	return { answer, defaultAt: p.defaultAt };
 }
 
 /** A held park drive answers itself once its default is due: not one it stopped asking on. */
