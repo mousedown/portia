@@ -37,7 +37,8 @@ const REMIND_MIN_LEFT_MS = 60_000;
 
 /**
  * `remindQuietly`, killing any notify command still running after `ms`. It returns only once
- * the reminding has ended, so nothing is marked or sent afterwards.
+ * the reminding has ended, so nothing is marked or sent afterwards. A reminder not yet
+ * attempted when the time runs out stays unmarked, so the next wait sends it.
  */
 export async function remindWithin(
 	ms: number,
@@ -51,7 +52,7 @@ export async function remindWithin(
 	const exec: Exec = (cmd, args, opts) =>
 		realExec(cmd, args, { ...opts, signal: cut.signal });
 	try {
-		await remindQuietly(dir, parent, { exec, notify });
+		await remindQuietly(dir, parent, { exec, notify, signal: cut.signal });
 	} finally {
 		clearTimeout(timer);
 	}

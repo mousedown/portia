@@ -266,6 +266,76 @@ describe("remind once", () => {
 		});
 	});
 
+	it("a cancelled check leaves a reminder it never attempted for the next one, and never resends one it sent", async () => {
+		const dir = run();
+		appendRow(dir, {
+			at: "2026-10-20T11:00:00.000Z",
+			child: "ACME-3",
+			attempt: 1,
+			stage: "dispatched",
+		});
+		appendRow(dir, {
+			at: new Date(PARKED_AT).toISOString(),
+			child: "ACME-3",
+			attempt: 1,
+			stage: "result",
+			status: "parked",
+			data: { message: "Which size?" },
+		});
+		const cut = new AbortController();
+		// The wait is cancelled while the first reminder is being sent.
+		const f = fakeExec(() => {
+			cut.abort();
+			return undefined;
+		});
+		const cancelled = await remindParks({
+			dir,
+			parent: "ACME-1",
+			now: min(30),
+			ctx: {
+				exec: f.exec,
+				notify: DESKTOP,
+				platform: "linux",
+				signal: cut.signal,
+			},
+		});
+		expect(cancelled).toEqual(["ACME-2"]);
+		expect(f.calls).toHaveLength(1);
+		expect(
+			Object.keys(
+				JSON.parse(readFileSync(join(dir, REMINDERS), "utf8")).reminded,
+			),
+		).toEqual(["ACME-2@2026-10-20T12:00:00.000Z"]);
+		const next = await remind(dir, min(31));
+		expect(next.children).toEqual(["ACME-3"]);
+		expect(next.calls.map((c) => c.args.at(-1))).toEqual([
+			"ACME-3 is still waiting on you: Which size?",
+		]);
+		expect((await remind(dir, min(32))).calls).toEqual([]);
+	});
+
+	it("a check cancelled before it starts marks nothing", async () => {
+		const dir = run();
+		const cut = new AbortController();
+		cut.abort();
+		const f = fakeExec();
+		expect(
+			await remindParks({
+				dir,
+				parent: "ACME-1",
+				now: min(30),
+				ctx: {
+					exec: f.exec,
+					notify: DESKTOP,
+					platform: "linux",
+					signal: cut.signal,
+				},
+			}),
+		).toEqual([]);
+		expect(f.calls).toEqual([]);
+		expect((await remind(dir, min(31))).children).toEqual(["ACME-2"]);
+	});
+
 	it("reminds once however many callers check at the same moment", async () => {
 		const dir = run();
 		const all = await Promise.all([
