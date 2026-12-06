@@ -15,13 +15,9 @@ Point Portia at an epic or a large story in Jira or GitHub Issues with `/portia 
    /plugin install portia@portia
    ```
 
-2. Install the `portia` CLI, which the skills call. Run `/portia-setup` and it offers to install the CLI for you, or run the installer yourself:
+2. Install the `portia` CLI, which the skills call. Run `/portia-setup` and it offers to install the CLI for you, or follow step 2 of [Install](https://github.com/mousedown/portia#install) in the main README.
 
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash -s -- --no-skills
-   ```
-
-   The installer installs Bun if it is missing, clones Portia into `~/.portia` and links the `portia` command into `~/.bun/bin`. `--no-skills` leaves the skills to the plugin; without it the installer also links them into `~/.claude/skills`, and you will see each skill twice, as `/portia` and `/portia:portia`. Either one works. Until the CLI is installed, the plugin's own `portia` command prints the line above.
+   The installer installs Bun if it is missing, clones Portia into `~/.portia` and links the `portia` command into `~/.bun/bin`. `--no-skills` leaves the skills to the plugin; without it the installer also links them into `~/.claude/skills`, and you will see each skill twice, as `/portia` and `/portia:portia`. Either one works.
 
 3. In the repository you want to work on, run `/portia-setup`. It detects your tracker, branch prefix and checks, and writes a profile, either in `~/.portia/profiles/` or committed to the repository as `portia.config.ts`.
 
