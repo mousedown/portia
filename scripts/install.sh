@@ -11,6 +11,7 @@
 # Options:
 #   --ref <ref>  install this tag, branch or commit instead of the latest release
 #   --design     also install headless Chromium for design checks
+#   --no-skills  install the CLI only, for the Claude Code plugin, which carries the skills
 #   --uninstall  remove the CLI link and the skill links (keeps ~/.portia)
 #
 # Environment:
@@ -30,7 +31,7 @@ main() {
 	local bin_dir="${PORTIA_BIN_DIR:-${BUN_INSTALL:-$HOME/.bun}/bin}"
 	# Claude Code reads skills from $CLAUDE_CONFIG_DIR when it is set, not ~/.claude.
 	local skills_dir="${CLAUDE_SKILLS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills}"
-	local ref="${PORTIA_REF:-}" design=0 uninstall=0
+	local ref="${PORTIA_REF:-}" design=0 uninstall=0 skills=1
 
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -40,9 +41,10 @@ main() {
 			shift
 			;;
 		--design) design=1 ;;
+		--no-skills) skills=0 ;;
 		--uninstall) uninstall=1 ;;
 		-h | --help)
-			echo "Usage: install.sh [--ref <ref>] [--design] [--uninstall]"
+			echo "Usage: install.sh [--ref <ref>] [--design] [--no-skills] [--uninstall]"
 			return 0
 			;;
 		*) die "Unknown option: $1" ;;
@@ -96,18 +98,22 @@ main() {
 	ln -sfn "$src/src/cli/main.ts" "$bin_dir/portia"
 	say "Linked $bin_dir/portia"
 
-	# 5. The skills
-	mkdir -p "$skills_dir"
-	local dir skill
-	for dir in "$src"/plugin/skills/*/; do
-		skill="$(basename "$dir")"
-		if [ -e "$skills_dir/$skill" ] && [ ! -L "$skills_dir/$skill" ]; then
-			warn "$skills_dir/$skill already exists and is not a link; left it alone."
-		else
-			ln -sfn "$src/plugin/skills/$skill" "$skills_dir/$skill"
-			say "Linked the $skill skill into $skills_dir"
-		fi
-	done
+	# 5. The skills, unless the Claude Code plugin carries them
+	if [ "$skills" = 1 ]; then
+		mkdir -p "$skills_dir"
+		local dir skill
+		for dir in "$src"/plugin/skills/*/; do
+			skill="$(basename "$dir")"
+			if [ -e "$skills_dir/$skill" ] && [ ! -L "$skills_dir/$skill" ]; then
+				warn "$skills_dir/$skill already exists and is not a link; left it alone."
+			else
+				ln -sfn "$src/plugin/skills/$skill" "$skills_dir/$skill"
+				say "Linked the $skill skill into $skills_dir"
+			fi
+		done
+	else
+		say "Skipped the skill links: the Claude Code plugin carries the skills"
+	fi
 
 	# 6. Somewhere for private profiles
 	mkdir -p "$home/profiles"

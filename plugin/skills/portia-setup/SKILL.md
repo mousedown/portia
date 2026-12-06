@@ -9,11 +9,13 @@ You interview the person and write a Portia profile for the repository this sess
 
 ## 1. Install if needed
 
-Run `portia version`. If the command is not found, ask the person once whether to install Portia, then run:
+Run `portia version`. If the command is not found, or exits 127 saying the CLI is not installed yet (the plugin's stand-in), ask the person once whether to install the Portia CLI, then run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash -s -- --no-skills
 ```
+
+`--no-skills` installs the CLI only: this skill is already installed, so the skills are too.
 
 It installs Bun too if it is missing. If `~/.bun/bin` is not on PATH afterwards, call the CLI as `~/.bun/bin/portia` for the rest of this skill.
 
