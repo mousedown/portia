@@ -32,6 +32,7 @@ const setup = (
 		headRefName: string;
 		number: number;
 		mergeCommit: { oid: string };
+		headRefOid?: string;
 	}[],
 	worktrees: string[],
 ) => {
@@ -77,6 +78,68 @@ it("records a landing GitHub has but the log lost, and never lands it twice (Rev
 	});
 	const again = await resume(plan, s.ctx);
 	expect(again.actions.some((a) => a.child === "ACME-1")).toBe(false);
+});
+
+it("does not record a merge landed when the child review of the merged head failed; it stops for the person", async () => {
+	const merged = [
+		{
+			headRefName: "portia/ACME-1",
+			number: 57,
+			mergeCommit: { oid: "m57" },
+			headRefOid: "e359459",
+		},
+	];
+	const s = setup(merged, []);
+	appendRow(s.dir, { child: "ACME-1", attempt: 1, stage: "dispatched" });
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "result",
+		status: "done",
+	});
+	// A pass at an earlier head does not cover the head that merged.
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "review",
+		status: "clean",
+		data: { base: "a", head: "0ld0000", findings: [] },
+	});
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "review",
+		status: "findings",
+		data: { base: "a", head: "e359459", findings: [{ message: "P1: x" }] },
+	});
+	recordLandFailure(s.dir, "ACME-1", {
+		status: "failed",
+		review: "findings",
+		reason: "the child review found 1 finding at e359459",
+	});
+	const r = await resume(plan, s.ctx);
+	expect(r.problems).toEqual([
+		expect.stringContaining(
+			"ACME-1: PR #57 was merged into portia/ACME-0 at e359459, but the child review of that head failed",
+		),
+	]);
+	expect(r.actions.some((a) => a.action === "record-landed")).toBe(false);
+	expect(readRows(s.dir).rows.some((x) => x.stage === "landed")).toBe(false);
+	// A later pass of the same head lets it be recorded.
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "review",
+		status: "clean",
+		data: { base: "a", head: "e359459", findings: [] },
+	});
+	const again = await resume(plan, s.ctx);
+	expect(again.problems).toEqual([]);
+	expect(readRows(s.dir).rows.at(-1)).toMatchObject({
+		child: "ACME-1",
+		stage: "landed",
+		data: { pr: 57, source: "resume" },
+	});
 });
 
 it("redispatches a worker with no result, and reports parked, failed and done children", async () => {

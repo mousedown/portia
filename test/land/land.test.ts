@@ -1574,6 +1574,42 @@ it("a land of a child whose PR is already merged records it landed once, and nev
 	).toBe(false);
 });
 
+it("a land does not record a merged PR landed when the child review of its head failed; mergedIn records it on the person's word", async () => {
+	const gate = countingGate();
+	const s = await setup(gate, {
+		gh: (args) => {
+			if (args[1] === "list" && args.includes("merged"))
+				return { stdout: JSON.stringify([{ number: 42, headRefOid: "abc" }]) };
+			if (args[1] === "view" && args[2] === "42")
+				return {
+					stdout: JSON.stringify({
+						state: "MERGED",
+						baseRefName: "portia/ACME-0",
+						mergeCommit: { oid: "m42" },
+					}),
+				};
+			return gh(args);
+		},
+	});
+	appendRow(s.dir, {
+		child: "ACME-2",
+		attempt: 1,
+		stage: "review",
+		status: "findings",
+		data: { base: "x", head: "abc", findings: [{ message: "P1: wrong" }] },
+	});
+	await expect(land("ACME-2", s.ctx)).rejects.toThrow(
+		"whose child review failed; nothing was recorded",
+	);
+	expect(readRows(s.dir).rows.some((r) => r.stage === "landed")).toBe(false);
+	expect(gate.runs).toBe(0);
+	expect(await land("ACME-2", { ...s.ctx, mergedIn: 42 })).toEqual({
+		status: "landed",
+		pr: 42,
+		sha: "m42",
+	});
+});
+
 it("a land with mergedIn records the child landed from that PR, never rebasing or gating", async () => {
 	const gate = countingGate();
 	const s = await setup(gate, {
@@ -1983,9 +2019,14 @@ it("with landOnGatedTip, a re-gate after the tip moved does not review the same 
 	const out = await land("ACME-2", s.ctx);
 	expect(out.status).toBe("landed");
 	expect(readFileSync(heads, "utf8").trim().split("\n")).toHaveLength(1);
-	expect(readRows(s.dir).rows.filter((r) => r.stage === "review")).toHaveLength(
-		1,
-	);
+	// The reviewer ran once, and the head that merged has a review row of its own.
+	const reviews = readRows(s.dir).rows.filter((r) => r.stage === "review");
+	expect(reviews).toHaveLength(2);
+	expect(reviews[0]?.data?.reused).toBeUndefined();
+	expect(reviews[1]).toMatchObject({
+		status: "clean",
+		data: { head: lastLanded(s.dir)?.data?.sha, reused: true },
+	});
 });
 
 it("CI or GitHub failing a land is tagged infra, and one more than MAX_RELANDS in a row parks the child", () => {

@@ -8,7 +8,12 @@ import { appendRow, readRows } from "../core/runlog";
 import type { ChildPlan, ParentPlan } from "../core/types";
 import { readEnv } from "../env/env";
 import { LockWaitAborted, lockHolder, withLock } from "../gate/lock";
-import { reviewChild, reviewOutcome } from "../gate/review";
+import {
+	failedReviewAt,
+	recordReusedReview,
+	reviewChild,
+	reviewOutcome,
+} from "../gate/review";
 import { type GateReport, gateVars } from "../gate/run";
 import { secretStep } from "../gate/secrets";
 import type { Tracker } from "../plan/tracker";
@@ -500,9 +505,12 @@ async function alreadyMerged(
 		m = (JSON.parse(r.stdout || "[]") as (typeof m)[])[0];
 	} catch {}
 	if (r.code !== 0 || !m) return undefined;
-	const logged = readRows(ctx.dir).rows.some(
-		(x) => x.child === key && x.stage === "landed",
-	);
+	const rows = readRows(ctx.dir).rows;
+	const logged = rows.some((x) => x.child === key && x.stage === "landed");
+	if (!logged && failedReviewAt(rows, key, m.headRefOid))
+		throw new PortiaProblem(
+			`${key}: PR #${m.number} was merged into ${base} at ${m.headRefOid}, whose child review failed; nothing was recorded. Check the merge, then record it with portia land ${key} --parent ${ctx.plan.key} --merged-in ${m.number}`,
+		);
 	return { pr: m.number, sha: m.headRefOid ?? "", logged };
 }
 
@@ -839,6 +847,7 @@ async function landAlone(
 			console.error(
 				`${key}: the child review already passed this diff; not reviewing it again at ${sha}`,
 			);
+			recordReusedReview(dir, key, onto, sha);
 			return undefined;
 		}
 		const verdict = await reviewChild({

@@ -4,6 +4,7 @@ import type { ChildReviewSpec, Profile } from "../core/config";
 import { type Exec, type ExecResult, must } from "../core/exec";
 import { PLAN_FILE } from "../core/plan-snapshot";
 import { appendRow, readRows } from "../core/runlog";
+import type { RunRow } from "../core/types";
 import type { WorkerEnv } from "../env/env";
 import { parsePlanSnapshot } from "../view/model/snapshot";
 import { gateVars, tail } from "./run";
@@ -185,6 +186,50 @@ function planInput(dir: string, child: string) {
 	}
 }
 
+const dispatchedAttempt = (dir: string, child: string) =>
+	readRows(dir)
+		.rows.filter((x) => x.child === child && x.stage === "dispatched")
+		.at(-1)?.attempt ?? 0;
+
+/**
+ * Records a pass the land reused for `head`: the same diff (patch id) already passed at an
+ * earlier head in this land. Every head a land merges then has a review row of its own, so
+ * the run log explains each merge.
+ */
+export function recordReusedReview(
+	dir: string,
+	child: string,
+	base: string,
+	head: string,
+): void {
+	appendRow(dir, {
+		child,
+		attempt: dispatchedAttempt(dir, child),
+		stage: "review",
+		status: "clean",
+		data: { base, head, exit: 0, findings: [], reused: true },
+	});
+}
+
+/**
+ * The child review that blocked `head`, when the last review recorded for that head did:
+ * its findings or its own error. A merge at that head went past the review, so it is never
+ * recorded as a landing without a person.
+ */
+export function failedReviewAt(
+	rows: RunRow[],
+	child: string,
+	head: string | undefined,
+): RunRow | undefined {
+	if (!head) return undefined;
+	const last = rows
+		.filter(
+			(r) => r.child === child && r.stage === "review" && r.data?.head === head,
+		)
+		.at(-1);
+	return last && last.status !== "clean" ? last : undefined;
+}
+
 /**
  * Runs the profile's child review in the child's worktree against `base..head`, the
  * head that passed the exit gate, and records the verdict in the run log.
@@ -237,10 +282,7 @@ export async function reviewChild(ctx: {
 	const v = verdictOf(r);
 	appendRow(ctx.dir, {
 		child: ctx.child,
-		attempt:
-			readRows(ctx.dir)
-				.rows.filter((x) => x.child === ctx.child && x.stage === "dispatched")
-				.at(-1)?.attempt ?? 0,
+		attempt: dispatchedAttempt(ctx.dir, ctx.child),
 		stage: "review",
 		status: v.status,
 		data: {
