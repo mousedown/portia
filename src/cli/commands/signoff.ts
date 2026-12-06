@@ -18,15 +18,29 @@ import type { Command } from "../main";
 import { flag } from "./env";
 
 const USAGE =
-	"usage: portia signoff plan <PARENT> --from <plan file> [--by person|eval] [--no] [--note <text>] | portia signoff specs <PARENT> [--child <SPINE> | --amend <KEY>] [--by person|eval|reviewer] [--no] [--note <text>]";
+	"usage: portia signoff plan <PARENT> --from <plan file> [--expect <sha256>] [--by person|eval] [--no] [--note <text>] | portia signoff specs <PARENT> [--child <SPINE> | --amend <KEY>] [--expect <head>] [--by person|eval|reviewer] [--no] [--note <text>]";
 
 type Answer = Pick<Signoff, "approved" | "by" | "note">;
+
+/**
+ * Refuses, before anything is recorded, a sign-off whose plan hash or head is not the one
+ * the approver was shown (`--expect`), so a plan or spine that changed after it was shown is
+ * never signed off by an answer given to the earlier one.
+ */
+function expectSame(what: string, actual: string, expected?: string) {
+	if (expected === undefined) return;
+	if (actual.toLowerCase() !== expected.trim().toLowerCase())
+		throw new PortiaProblem(
+			`${what} is ${actual}, not the expected ${expected.trim()}; nothing was recorded. Show the current one and sign it off again`,
+		);
+}
 
 /** Records the answer to the drafted plan in `from` as an `approval` row. */
 export async function signPlan(
 	key: string,
 	from: string,
 	answer: Answer,
+	expected?: string,
 ): Promise<RunRow> {
 	let text: string;
 	try {
@@ -36,6 +50,9 @@ export async function signPlan(
 			`could not read the plan file ${from}: ${e instanceof Error ? e.message : String(e)}`,
 		);
 	}
+	// The hash is of the text just read, so the plan checked is the plan recorded.
+	const plan = createHash("sha256").update(text).digest("hex");
+	expectSame(`the plan file's sha256`, plan, expected);
 	return recordSignoff(runDir(key), {
 		...answer,
 		kind: "plan",
@@ -44,7 +61,7 @@ export async function signPlan(
 		commit: await must(realExec, "git", ["rev-parse", "HEAD"]),
 		// The table is shown once the last draft is written, so its mtime is when they were asked.
 		askedAt: statSync(from).mtime.toISOString(),
-		plan: createHash("sha256").update(text).digest("hex"),
+		plan,
 	});
 }
 
@@ -53,6 +70,7 @@ export async function signSpecs(
 	key: string,
 	child: string | undefined,
 	answer: Answer,
+	expected?: string,
 ): Promise<RunRow> {
 	const { plan, dir } = await loadForCli(key);
 	const spines = plan.children.filter((c) => c.wave === 0).map((c) => c.key);
@@ -74,6 +92,7 @@ export async function signSpecs(
 			: await must(realExec, "git", ["rev-parse", "HEAD"], {
 					cwd: readEnv(dir, spine).worktree,
 				});
+	expectSame(`${spine}'s head`, commit.trim(), expected);
 	return recordSignoff(dir, {
 		...answer,
 		kind: "specs",
@@ -92,6 +111,7 @@ export async function signAmendment(
 	parent: string,
 	key: string,
 	answer: Answer,
+	expected?: string,
 ): Promise<RunRow> {
 	const { plan, dir } = await loadForCli(parent);
 	const { profile } = await cliContext();
@@ -106,6 +126,11 @@ export async function signAmendment(
 		throw new PortiaProblem(
 			`${key}'s amendment has not finished done; run portia amend wait first`,
 		);
+	expectSame(
+		`${key}'s amendment head`,
+		String(done.data?.head ?? ""),
+		expected,
+	);
 	return recordSignoff(dir, {
 		...answer,
 		kind: "specs",
@@ -126,8 +151,12 @@ export const signoffCommand: Command = async (args, io) => {
 	const key = rawKey?.toUpperCase();
 	const by = (flag(args, "--by") ?? "person") as SignedBy;
 	const from = flag(args, "--from");
+	const expected = args.includes("--expect")
+		? flag(args, "--expect")
+		: undefined;
 	if (
 		!key ||
+		(args.includes("--expect") && !expected?.trim()) ||
 		(sub !== "plan" && sub !== "specs") ||
 		(sub === "plan" && !from) ||
 		(by !== "person" && by !== "eval" && by !== "reviewer") ||
@@ -143,10 +172,10 @@ export const signoffCommand: Command = async (args, io) => {
 	const amend = flag(args, "--amend")?.toUpperCase();
 	const row =
 		sub === "plan"
-			? await signPlan(key, from as string, answer)
+			? await signPlan(key, from as string, answer, expected)
 			: amend
-				? await signAmendment(key, amend, answer)
-				: await signSpecs(key, flag(args, "--child"), answer);
+				? await signAmendment(key, amend, answer, expected)
+				: await signSpecs(key, flag(args, "--child"), answer, expected);
 	io.out(JSON.stringify(row));
 	return EXIT.OK;
 };

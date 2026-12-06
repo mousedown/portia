@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -107,6 +108,85 @@ it("records the plan's approval: who, the repo's commit, the plan's hash and how
 	});
 	expect(row?.data?.plan).toMatch(/^[0-9a-f]{64}$/);
 	expect(row?.data?.waitedMinutes).toBeCloseTo(12, 0);
+});
+
+it("signs off the plan only when its file still has the expected hash", async () => {
+	const file = join(base, "plan.json");
+	const shown = '{"parent":{"block":"scope: x"},"children":[]}\n';
+	writeFileSync(file, shown);
+	const hash = createHash("sha256").update(shown).digest("hex");
+	// A newer plan replaced the file after the approver checked it.
+	writeFileSync(file, '{"parent":{"block":"scope: y"},"children":[]}\n');
+	const stale = await portia(
+		"signoff",
+		"plan",
+		"ACME-187",
+		"--from",
+		file,
+		"--expect",
+		hash,
+	);
+	expect(stale.code).toBe(11);
+	expect(stale.err).toContain("nothing was recorded");
+	expect(readRows(runDir("ACME-187")).rows).toEqual([]);
+	writeFileSync(file, shown);
+	const r = await portia(
+		"signoff",
+		"plan",
+		"ACME-187",
+		"--from",
+		file,
+		"--expect",
+		hash.toUpperCase(),
+	);
+	expect(r.code, r.err).toBe(0);
+	expect(readRows(runDir("ACME-187")).rows).toMatchObject([
+		{ stage: "approval", status: "approved", data: { plan: hash } },
+	]);
+	const bare = await portia(
+		"signoff",
+		"plan",
+		"ACME-187",
+		"--from",
+		file,
+		"--expect",
+	);
+	expect(bare.code).toBe(11);
+	expect(bare.err).toContain("usage: portia signoff");
+});
+
+it("signs off the spine's specs only at the expected head", async () => {
+	const dir = runDir("ACME-187");
+	appendRow(dir, {
+		child: "ACME-201",
+		attempt: 2,
+		stage: "result",
+		status: "done",
+		data: { head: "abc1234def" },
+	});
+	const stale = await portia(
+		"signoff",
+		"specs",
+		"ACME-187",
+		"--expect",
+		"0000000aaa",
+	);
+	expect(stale.code).toBe(11);
+	expect(stale.err).toContain("ACME-201's head is abc1234def");
+	expect(readRows(dir).rows.some((r) => r.stage === "signoff")).toBe(false);
+	const r = await portia(
+		"signoff",
+		"specs",
+		"ACME-187",
+		"--expect",
+		"abc1234def",
+	);
+	expect(r.code, r.err).toBe(0);
+	expect(readRows(dir).rows.at(-1)).toMatchObject({
+		stage: "signoff",
+		status: "approved",
+		data: { commit: "abc1234def" },
+	});
 });
 
 it("records the spine's spec sign-off on the commit its worker finished on", async () => {
