@@ -159,6 +159,12 @@ export async function resume(
 				`${c.key}: PR #${m.number} was merged into ${base} at ${m.headRefOid}, but the child review of that head failed; not recording it landed. Check the merge, then record it with portia land ${c.key} --parent ${plan.key} --merged-in ${m.number}`,
 			);
 		} else if (m && !logged && !running) {
+			// A land writes a merge row just before it merges: with one, a land merged it and died
+			// before its landed row; without one, something other than a land merged it.
+			const byLand = rows.some(
+				(r) =>
+					r.child === c.key && r.stage === "merge" && r.data?.pr === m.number,
+			);
 			// The crash may have fallen between merge and the tracker transition, so the
 			// transition is left pending for the retry below, bounded like a land's.
 			appendRow(ctx.dir, {
@@ -170,13 +176,16 @@ export async function resume(
 					pr: m.number,
 					sha: m.mergeCommit?.oid,
 					source: "resume",
+					mergedBy: byLand ? "land" : "outside",
 					...(tracking ? { tracker: "pending" } : {}),
 				},
 			});
 			actions.push({
 				child: c.key,
 				action: "record-landed",
-				detail: `PR #${m.number} merged into ${base}`,
+				detail: byLand
+					? `PR #${m.number} merged into ${base} by a land that stopped before recording it`
+					: `PR #${m.number} merged into ${base}, not by portia land (no merge row)`,
 			});
 		} else if (!m && logged && !viaPr) {
 			// A direct landing (`directLand`) has no PR: its commit on the integration branch is the record.

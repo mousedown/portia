@@ -125,7 +125,9 @@ export type Stage =
 	/** The spec-amendment path: a child's claim that its acceptance spec cannot pass, settled. */
 	| "amend"
 	/** Drive allowed a parked child files outside its touches whose owners have all landed. */
-	| "grant";
+	| "grant"
+	/** A land about to merge its PR or push its direct landing, with the pid of the process doing it. */
+	| "merge";
 export interface RunRow {
 	at: string;
 	child: string;
