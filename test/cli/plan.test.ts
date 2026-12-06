@@ -208,6 +208,38 @@ it("plan write puts the parent block on the parent, each child block on its chil
 	expect(check.code, check.out).toBe(0);
 });
 
+it("plan write stops on an epic below minChildren, as plan context does, unless forced", async () => {
+	// The epic has three children (two to plan, one done); the profile wants five.
+	const profile = join(dir, "small.ts");
+	writeFileSync(
+		profile,
+		`import base from ${JSON.stringify(PROFILE)};\nexport default { ...base, minChildren: 5 };\n`,
+	);
+	process.env.PORTIA_PROFILE = profile;
+	const stopped = await portia(
+		"plan",
+		"write",
+		"ACME-187",
+		"--from",
+		planFile(GOOD),
+	);
+	expect(stopped.code).toBe(11);
+	expect(stopped.err).toContain(
+		"ACME-187 has 3 children, below the profile's minChildren of 5",
+	);
+	expect(tracker.writes).toEqual([]);
+	const forced = await portia(
+		"plan",
+		"write",
+		"ACME-187",
+		"--from",
+		planFile(GOOD),
+		"--force",
+	);
+	expect(forced.code, forced.err).toBe(0);
+	expect(tracker.writes.length).toBeGreaterThan(0);
+});
+
 it("plan write is idempotent: a second write replaces the blocks and adds no link", async () => {
 	await portia("plan", "write", "ACME-187", "--from", planFile(GOOD));
 	const first = (await tracker.issue("ACME-202")).description;

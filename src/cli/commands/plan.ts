@@ -22,7 +22,7 @@ import type { Command } from "../main";
 import { flag } from "./env";
 
 const USAGE =
-	"usage: portia plan context <PARENT> --out <file> [--force] | portia plan write <PARENT> --from <file> [--json] | portia plan specs <PARENT> [--dir <checkout>] [--json] | portia plan page <PARENT> --out <file> [--json] | portia plan link <PARENT> <url>";
+	"usage: portia plan context <PARENT> --out <file> [--force] | portia plan write <PARENT> --from <file> [--json] [--force] | portia plan specs <PARENT> [--dir <checkout>] [--json] | portia plan page <PARENT> --out <file> [--json] | portia plan link <PARENT> <url>";
 
 /** The link `plan link` recorded for this run, if any. Read-only. */
 function recordedLink(key: string): string | undefined {
@@ -152,15 +152,10 @@ export const planCommand: Command = async (args, io) => {
 	// Read-only: the run directory is not created.
 	checkRunOwner(key);
 	const rows = readRows(runPath(key)).rows;
-	if (sub === "context") {
-		const ctx = await planContext(
-			tracker,
-			key,
-			topLevelOf(files),
-			profile,
-			rows,
-		);
-		// A run under way is past the question of whether to start one.
+	// Both stop on an epic below minChildren, so a plan cannot be written past the threshold
+	// that would have stopped its context. A run under way is past the question of whether to
+	// start one.
+	const sizeCheck = (ctx: Awaited<ReturnType<typeof planContext>>) => {
 		const small =
 			args.includes("--force") || ctx.run.started.length
 				? undefined
@@ -170,12 +165,19 @@ export const planCommand: Command = async (args, io) => {
 						profile,
 					);
 		if (small) throw new PortiaProblem(small);
+	};
+	const context = () =>
+		planContext(tracker, key, topLevelOf(files), profile, rows);
+	if (sub === "context") {
+		const ctx = await context();
+		sizeCheck(ctx);
 		writeFileSync(out as string, `${JSON.stringify(ctx, null, "\t")}\n`);
 		io.out(
 			`${ctx.parent.key}: ${ctx.children.length} to plan, ${ctx.done.length} done, ${ctx.excluded.length} excluded -> ${out}`,
 		);
 		return EXIT.OK;
 	}
+	if (profile.minChildren !== undefined) sizeCheck(await context());
 	let raw: unknown;
 	try {
 		raw = JSON.parse(readFileSync(from as string, "utf8"));

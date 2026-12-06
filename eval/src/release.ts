@@ -61,9 +61,22 @@ export function releaseCheck(
 }
 
 /**
+ * Whether the `portia` a run's sessions called was built from the commit the run records:
+ * its own checkout at that sha, with no changes. A run that cannot show it (an installed
+ * copy that differs from the checkout, or no record of the executable) measured something
+ * else, so it is not counted.
+ */
+export function ranRecordedPortia(r: RunResult): boolean {
+	const p = r.tools?.portia;
+	const exe = p?.executable;
+	return !!p?.sha && !!exe?.sha && exe.sha === p.sha && !exe.dirty;
+}
+
+/**
  * Portia's figures on one commit: the mean over the suite's epics of each epic's mean, so
  * extra repeats of one epic do not weigh it more. Refused while too many of that commit's
- * runs are void, or any arm that spends tokens has too few on an epic.
+ * runs are void, or any arm that spends tokens has too few on an epic. A run whose
+ * executable is not its recorded commit is not counted (`ranRecordedPortia`).
  */
 export function figuresFor(
 	results: RunResult[],
@@ -74,7 +87,8 @@ export function figuresFor(
 		(r) =>
 			r.arm === "portia" &&
 			r.tools?.portia?.sha?.startsWith(sha) &&
-			!r.tools.portia.dirty,
+			!r.tools.portia.dirty &&
+			ranRecordedPortia(r),
 	);
 	const voids = voidShare(mine);
 	if (!voids.ok)
@@ -206,6 +220,10 @@ function parseFigures(text: string, from: string): ReleaseFigures | string {
 		if (typeof f?.[field] !== "string") return `${from}: ${field} is no string`;
 	for (const field of ["passRate", "tokens"])
 		if (!Number.isFinite(f[field])) return `${from}: ${field} is no number`;
+	const { passRate, tokens } = f as { passRate: number; tokens: number };
+	if (passRate < 0 || passRate > 1)
+		return `${from}: passRate is ${passRate}, outside 0 to 1`;
+	if (tokens < 0) return `${from}: tokens is ${tokens}, below 0`;
 	return f as unknown as ReleaseFigures;
 }
 
@@ -213,7 +231,9 @@ function parseFigures(text: string, from: string): ReleaseFigures | string {
  * Whether `version` may be released, from the figures in `dir`; any file there that is
  * not complete figures fails it. Before any release has figures there is nothing to hold
  * it to; after that, a release without its own fails. With `everRecorded`, an empty `dir`
- * fails when figures were recorded elsewhere. With `measured`, so does a release whose
+ * fails when figures were recorded elsewhere. Each file must be named for its version
+ * (`<version>.json`), the path a later release's check reads from this one's tag, so figures
+ * filed under another name fail. With `measured`, so does a release whose
  * figures are not of the code being released. With `tagged`, the earlier releases and
  * their figures are the ones it lists, not those in `dir`.
  */
@@ -230,7 +250,11 @@ export function checkRelease(
 				.filter((f) => f.endsWith(".json"))
 				.map((f) => {
 					const file = join(dir, f);
-					return parseFigures(readFileSync(file, "utf8"), file);
+					const figures = parseFigures(readFileSync(file, "utf8"), file);
+					// A later check reads <version>.json from this release's tag, and finds no other name.
+					return typeof figures === "string" || f === `${figures.version}.json`
+						? figures
+						: `${file} holds the figures for ${figures.version}, but later checks read them from ${figures.version}.json: rename it`;
 				})
 		: [];
 	const bad = read.filter((f) => typeof f === "string");

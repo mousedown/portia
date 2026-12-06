@@ -26,6 +26,16 @@ export interface RunResult {
 			describe?: string;
 			dirty?: boolean;
 			checkout?: string;
+			/**
+			 * The `portia` on PATH the run's sessions called, and the commit of the checkout it
+			 * is linked from; release figures count a run only when that is `sha`, clean.
+			 */
+			executable?: {
+				path?: string;
+				checkout?: string;
+				sha?: string;
+				dirty?: boolean;
+			};
 		};
 		claude?: string;
 		/** The suite's pinned model, as every session was given it. */
