@@ -2175,3 +2175,40 @@ it("with directLand, a tip that moves while the child gates is gated again and t
 	expect(await s.g(s.wt, "show", `${tip}:c.txt`)).toBe("sibling\n");
 	expect(await s.g(s.wt, "show", `${tip}:b.txt`)).toBe("child\n");
 });
+
+it("writes a merge row naming its process before it merges, so a merge that outlives the land is in the log (#61)", async () => {
+	let atMerge: ReturnType<typeof readRows>["rows"] = [];
+	let dir = "";
+	const s = await setup(passGate, {
+		gh: (args) => {
+			if (args[1] === "merge") atMerge = readRows(dir).rows;
+			return gh(args);
+		},
+	});
+	dir = s.dir;
+	await childWithCommit(s);
+	expect((await land("ACME-2", s.ctx)).status).toBe("landed");
+	const sha = (await s.g(s.wt, "rev-parse", "HEAD")).trim();
+	expect(atMerge.filter((r) => r.stage === "merge")).toEqual([
+		expect.objectContaining({
+			child: "ACME-2",
+			status: "started",
+			data: expect.objectContaining({ pr: 42, sha, pid: process.pid }),
+		}),
+	]);
+	expect(
+		atMerge.some((r) => r.child === "ACME-2" && r.stage === "landed"),
+	).toBe(false);
+});
+
+it("with directLand, writes the merge row before it pushes onto the integration branch (#61)", async () => {
+	const s = await setup();
+	s.ctx.profile.directLand = { maxChildren: 4 };
+	await childWithCommit(s);
+	expect((await land("ACME-2", s.ctx)).status).toBe("landed");
+	const rows = readRows(s.dir).rows.filter((r) => r.child === "ACME-2");
+	const merge = rows.findIndex((r) => r.stage === "merge");
+	expect(merge).toBeGreaterThan(-1);
+	expect(rows[merge]?.data).toMatchObject({ direct: true, pid: process.pid });
+	expect(merge).toBeLessThan(rows.findIndex((r) => r.stage === "landed"));
+});

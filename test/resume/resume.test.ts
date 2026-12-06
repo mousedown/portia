@@ -66,7 +66,8 @@ it("records a landing GitHub has but the log lost, and never lands it twice (Rev
 	expect(r.actions).toContainEqual({
 		child: "ACME-1",
 		action: "record-landed",
-		detail: "PR #41 merged into portia/ACME-0",
+		detail:
+			"PR #41 merged into portia/ACME-0, not by portia land (no merge row)",
 	});
 	expect(
 		r.actions.some((a) => a.child === "ACME-1" && a.action === "land"),
@@ -74,7 +75,7 @@ it("records a landing GitHub has but the log lost, and never lands it twice (Rev
 	expect(readRows(s.dir).rows.at(-1)).toMatchObject({
 		child: "ACME-1",
 		stage: "landed",
-		data: { pr: 41, sha: "abc", source: "resume" },
+		data: { pr: 41, sha: "abc", source: "resume", mergedBy: "outside" },
 	});
 	const again = await resume(plan, s.ctx);
 	expect(again.actions.some((a) => a.child === "ACME-1")).toBe(false);
@@ -231,7 +232,8 @@ it("retries the landed tracker transition for a recovered landing, and writes th
 	expect(r.actions).toContainEqual({
 		child: "ACME-1",
 		action: "record-landed",
-		detail: "PR #41 merged into portia/ACME-0",
+		detail:
+			"PR #41 merged into portia/ACME-0, not by portia land (no merge row)",
 	});
 	const landed = readRows(s.dir).rows.filter((x) => x.stage === "landed");
 	expect(landed).toHaveLength(1);
@@ -599,4 +601,62 @@ it("a parked child whose answer is recorded says the next drive redispatches it"
 	const a = r.actions.find((x) => x.child === "ACME-2");
 	expect(a?.detail).toMatch(/answer is recorded.*next drive redispatches/);
 	expect(a?.detail).not.toMatch(/waiting on a person/);
+});
+
+it("says a land merged the PR when the log has the land's merge row, and something else did when it has none (#61)", async () => {
+	const s = setup(
+		[{ headRefName: "portia/ACME-1", number: 41, mergeCommit: { oid: "abc" } }],
+		[],
+	);
+	appendRow(s.dir, { child: "ACME-1", attempt: 1, stage: "dispatched" });
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "result",
+		status: "done",
+	});
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "merge",
+		status: "started",
+		data: { pr: 41, sha: "def", onto: "123", pid: 4242 },
+	});
+	const r = await resume(plan, s.ctx);
+	expect(r.actions).toContainEqual({
+		child: "ACME-1",
+		action: "record-landed",
+		detail:
+			"PR #41 merged into portia/ACME-0 by a land that stopped before recording it",
+	});
+	expect(readRows(s.dir).rows.at(-1)).toMatchObject({
+		stage: "landed",
+		data: { pr: 41, source: "resume", mergedBy: "land" },
+	});
+});
+
+it("does not take another PR's merge row as the land that merged this one (#61)", async () => {
+	const s = setup(
+		[{ headRefName: "portia/ACME-1", number: 41, mergeCommit: { oid: "abc" } }],
+		[],
+	);
+	appendRow(s.dir, { child: "ACME-1", attempt: 1, stage: "dispatched" });
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "result",
+		status: "done",
+	});
+	appendRow(s.dir, {
+		child: "ACME-1",
+		attempt: 1,
+		stage: "merge",
+		status: "started",
+		data: { pr: 40, sha: "def", onto: "123", pid: 4242 },
+	});
+	await resume(plan, s.ctx);
+	expect(readRows(s.dir).rows.at(-1)).toMatchObject({
+		stage: "landed",
+		data: { mergedBy: "outside" },
+	});
 });

@@ -430,6 +430,25 @@ function recordLanded(
 }
 
 /**
+ * A `merge` row, written just before a land merges its PR or pushes its direct landing, naming the
+ * process that does it. A merge or push that outlives its land (killed between the two) is then
+ * still explained by the log, and a merged PR with no such row was merged by something else.
+ */
+function recordMerging(
+	dir: string,
+	key: string,
+	data: Record<string, unknown>,
+): void {
+	appendRow(dir, {
+		child: key,
+		attempt: dispatchedAttempt(dir, key),
+		stage: "merge",
+		status: "started",
+		data: { ...data, pid: process.pid },
+	});
+}
+
+/**
  * Move a landed child's ticket, best effort and bounded by `timeoutMs`: the merge stands
  * whatever the tracker does. The outcome is a `tracker` row, with `jiraError` on failure.
  */
@@ -932,6 +951,12 @@ async function landAlone(
 					)
 				).trim();
 				if (signal?.aborted) return cancelled(key);
+				recordMerging(dir, key, {
+					sha: commit,
+					gated: sha,
+					onto,
+					direct: true,
+				});
 				const pushed = await exec(
 					"git",
 					["push", "origin", `${commit}:refs/heads/${base}`],
@@ -1116,6 +1141,7 @@ async function landAlone(
 				const moved = await checkPinned(ctx, cwd, base, branch, pushed);
 				if (moved) return moved;
 				if (signal?.aborted) return cancelled(key);
+				recordMerging(dir, key, { pr, sha, onto });
 				const merged = await exec(
 					"gh",
 					["pr", "merge", String(pr), "--squash", "--match-head-commit", sha],
