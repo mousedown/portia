@@ -44,10 +44,12 @@ function provenSpecs(ctx: IntegrationCtx): string {
 
 /**
  * Brings the integration branch up to main, as the epic PR will merge into it, and pushes
- * it when main had moved. Returns why it could not, when main conflicts with it; any other
- * failed merge is thrown with git's own error.
+ * it when main had moved. Returns the tip it left the branch at, or why it could not, when
+ * main conflicts with it; any other failed merge is thrown with git's own error.
  */
-async function upToBase(ctx: IntegrationCtx): Promise<string | undefined> {
+async function upToBase(
+	ctx: IntegrationCtx,
+): Promise<{ conflict: string } | { tip: string }> {
 	const { exec, integration: wt } = ctx;
 	const branch = integrationBranch(ctx.profile, ctx.plan.key);
 	const head = await resetToTip(ctx);
@@ -66,14 +68,25 @@ async function upToBase(ctx: IntegrationCtx): Promise<string | undefined> {
 			throw new PortiaProblem(
 				`git merge --no-edit origin/main failed (${merged.code}): ${merged.stderr.trim().slice(-500)}`,
 			);
-		return `main conflicts with ${branch} in ${where}: bring main into it by hand, push, then gate the wave again`;
+		return {
+			conflict: `main conflicts with ${branch} in ${where}: bring main into it by hand, push, then gate the wave again`,
+		};
 	}
 	const now = (
 		await must(exec, "git", ["rev-parse", "HEAD"], { cwd: wt })
 	).trim();
 	if (now !== head)
 		await must(exec, "git", ["push", "origin", `HEAD:${branch}`], { cwd: wt });
-	return undefined;
+	return { tip: now };
+}
+
+/** The integration worktree reset to `sha`; returns it. Call it under the heavy lock. */
+async function resetToCommit(ctx: IntegrationCtx, sha: string) {
+	const wt = ctx.integration;
+	await must(ctx.exec, "git", ["reset", "--hard", sha], { cwd: wt });
+	return (
+		await must(ctx.exec, "git", ["rev-parse", "HEAD"], { cwd: wt })
+	).trim();
 }
 
 /**
@@ -82,6 +95,10 @@ async function upToBase(ctx: IntegrationCtx): Promise<string | undefined> {
  * main fails here rather than at the epic gate. A pass is recorded by wave and tip, and the
  * same tip is never gated twice for one wave. Steps get `PORTIA_WAVE`, so a step shared with
  * the epic gate can tell the two apart.
+ *
+ * The steps run on exactly the tip the base update left, not on whatever the branch holds
+ * once the heavy lock is free: a land that pushes between the two is gated by its own exit
+ * gate, and never makes this gate pass on a tip the base update did not see.
  */
 export async function runWaveGate(
 	ctx: IntegrationCtx,
@@ -93,13 +110,17 @@ export async function runWaveGate(
 	// Under land.lock, as a landing moves the branch, then the heavy lock, as a gate reads the
 	// integration worktree this resets. Land takes them in the same order, so neither waits on
 	// the other while holding the lock it needs.
-	const conflict = await withLock(
+	const based = await withLock(
 		ctx.dir,
 		() => withLock(ctx.dir, () => upToBase(ctx)),
 		{ name: LAND_LOCK },
 	);
+	const conflict = "conflict" in based ? based.conflict : undefined;
 	return withLock(ctx.dir, async () => {
-		const tip = await resetToTip(ctx);
+		const tip =
+			"tip" in based
+				? await resetToCommit(ctx, based.tip)
+				: await resetToTip(ctx);
 		const record = (out: EpicReport["steps"]): WaveReport => {
 			const ok = out.every((s) => s.ok);
 			appendRow(ctx.dir, {

@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { must, realExec, spawnExec } from "../src/core/exec";
 import { PortiaProblem } from "../src/core/exit";
+import { markedSleep, runningSurvivors, survivors } from "./helpers/processes";
 
 it("runs a command and captures stdout", async () => {
 	const r = await realExec("git", ["--version"]);
@@ -45,11 +46,14 @@ it("a timed command does not outlive Portia when Portia is stopped", async () =>
 	const dir = join(mkdtempSync(join(tmpdir(), "portia-exec-")), "run");
 	mkdirSync(dir);
 	const pidFile = join(dir, "pid");
+	// Its own sleep length marks the command, so another run's `sleep 30` on the machine
+	// never counts as one this test left behind.
+	const sleep = markedSleep();
 	const script = join(dir, "run.ts");
 	writeFileSync(
 		script,
 		`import { spawnExec } from ${JSON.stringify(resolve("src/core/exec.ts"))};
-await spawnExec("sh", ["-c", "sleep 30 & echo $$ > ${pidFile}; wait"], { timeoutMs: 60_000 });`,
+await spawnExec("sh", ["-c", "sleep ${sleep} & echo $$ > ${pidFile}; wait"], { timeoutMs: 60_000 });`,
 	);
 	const portia = spawn("bun", [script], { stdio: "ignore" });
 	// Stop it the moment the command is up: a stop in the instant after the spawn is the one
@@ -64,17 +68,28 @@ await spawnExec("sh", ["-c", "sleep 30 & echo $$ > ${pidFile}; wait"], { timeout
 	await exited;
 	// Signal 0 also answers for a zombie, which a CI runner's init may never reap, so ask who
 	// is still running. A failure names them, which tells a slow reap from a real survivor.
-	const running = () =>
-		spawnSync("ps", ["-A", "-o", "pgid=,stat=,pid=,command="], {
-			encoding: "utf8",
-		})
-			.stdout.split("\n")
-			.map((l) => l.trim().split(/\s+/))
-			.filter(([pgid, stat]) => Number(pgid) === pid && !stat?.startsWith("Z"))
-			.map((f) => f.join(" "));
+	const running = () => runningSurvivors(pid, `sleep ${sleep}`);
 	for (let i = 0; i < 100 && running().length; i++)
 		await new Promise((r) => setTimeout(r, 50));
 	expect(running()).toEqual([]);
+});
+
+it("counts only the stopped command's own processes as left behind", () => {
+	const marker = "sleep 30.000000042";
+	const listing = [
+		// another run's sleep, in a group that took a recycled pid equal to ours
+		"58148 S 58176 sleep 30",
+		// another run's sleep in its own group
+		"60000 S 60001 sleep 30",
+		// ours, but already a zombie
+		"58148 Z 58177 sleep 30.000000042",
+	].join("\n");
+	expect(survivors(listing, 58148, marker)).toEqual([]);
+	expect(
+		survivors(`${listing}\n58148 S 58180 sleep 30.000000042`, 58148, marker),
+	).toEqual(["58148 S 58180 sleep 30.000000042"]);
+	expect(markedSleep()).toMatch(/^30\.\d{9}$/);
+	expect(markedSleep()).not.toBe(markedSleep());
 });
 
 it("holds the stop listeners only while a timed command runs, even one that cannot start", async () => {

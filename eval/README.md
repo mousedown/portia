@@ -96,7 +96,9 @@ Every release is measured before it is tagged, from `eval/`:
 2. `bun src/release.ts record suites/v1/suite.json --version X.Y.Z --sha <commit>` writes
    `releases/X.Y.Z.json`: Portia's pass rate and tokens per run, each the mean of the epics'
    means. It refuses fewer than three counted runs of any arm on an epic, or too many void
-   `portia` runs on that commit.
+   `portia` runs on that commit. A `portia` run counts only when the `portia` executable its
+   sessions called (the one on `PATH`) was linked from a clean checkout at that commit, so a
+   run against an installed copy that differs from the checkout is never measured under it.
 3. Commit that file and tag. Nothing outside `eval/releases/` may change after the measured
    commit, so land it without squashing or rebasing that commit away.
 
@@ -105,11 +107,13 @@ release on the same suite that has a `v*` tag in the history of `HEAD` and a Git
 for that tag (a tag whose check failed has none), reading that release's figures as its tag
 holds them. It fails when `gh release view` cannot say whether a tag has one, when the pass
 rate is lower or tokens are more than 10% higher (`--token-margin`, a number of 0 or more),
-and on tagged figures that do not parse or lack a field. It also fails when the tagged
+and on tagged figures that do not parse, lack a field or hold one out of range (a pass rate
+outside 0 to 1, negative tokens). It also fails when the tagged
 commit does not descend from the measured one, or differs from it outside
 `eval/releases/`. Once any release has figures, a release without its own fails, a backport
-included. It also fails on a figures file that does not parse or lacks a field, and on a
-checkout with no figures when a commit on any ref has some.
+included. It also fails on a figures file that does not parse, lacks a field or holds one out
+of range, on one not named `<its version>.json` (the path a later release's check reads from
+this one's tag), and on a checkout with no figures when a commit on any ref has some.
 
 ### When `record` refuses for void runs
 
@@ -202,7 +206,8 @@ epic's issues still has a plan block. So each invocation adds at most one `porti
 `--repeat N` reuses what is counted, runs one, and refuses the next until the tracker is reset.
 
 Every result records which Portia it ran on (the commit of the checkout the `portia` binary
-is linked from, or `PORTIA_CHECKOUT`) and which Claude Code. `eval compare` puts the same arm
+is linked from, or `PORTIA_CHECKOUT`), the `portia` executable on `PATH` with its own
+checkout's commit, and which Claude Code. `eval compare` puts the same arm
 on two Portia commits side by side, measure by measure, with the change and whether it is in
 the better direction: the before and after of an improvement.
 

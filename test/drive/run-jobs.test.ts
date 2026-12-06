@@ -154,7 +154,7 @@ it("does not return while a cancelled land still holds land.lock for a push or m
 	expect(JSON.stringify(r.stop)).toContain("cancelled the land of ACME-2");
 }, 40_000);
 
-it("returns and names a land that still holds land.lock past the bound", async () => {
+it("waits for a cancelled land still mid push or merge however long it takes, rather than cutting it", async () => {
 	let release!: () => void;
 	const held = new Promise<void>((r) => {
 		release = r;
@@ -163,35 +163,44 @@ it("returns and names a land that still holds land.lock past the bound", async (
 	const taken = new Promise<void>((r) => {
 		locked = r;
 	});
-	const merging = withLock(
-		h.dir,
-		async () => {
-			locked();
-			await held;
-		},
-		{ name: LAND_LOCK },
-	);
-	await taken;
-	// A land that ignores the abort and never ends, while its merge holds the lock.
-	h.land = () => new Promise(() => {});
+	let finishedAt = 0;
+	// A land that ignores the abort: its merge holds land.lock for five minutes, then it ends.
+	h.land = () =>
+		withLock(
+			h.dir,
+			async () => {
+				locked();
+				await held;
+				finishedAt = Date.now();
+				return { status: "landed", sha: "b" };
+			},
+			{ name: LAND_LOCK },
+		);
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 	try {
 		let result: Awaited<ReturnType<typeof drive>> | undefined;
+		let returnedAt = 0;
 		const running = drive("ACME-0").then((r) => {
 			result = r;
+			returnedAt = Date.now();
 		});
+		const start = Date.now();
+		await taken;
 		for (let i = 0; i < 400 && !result; i++) {
+			if (Date.now() - start >= 5 * 60_000) release();
 			await vi.advanceTimersByTimeAsync(1_000);
 			await new Promise<void>((r) => setImmediate(r));
 		}
 		await running;
+		expect(finishedAt).toBeGreaterThanOrEqual(start + 5 * 60_000);
+		expect(returnedAt).toBeGreaterThanOrEqual(finishedAt);
 		expect(JSON.stringify(result?.stop)).toContain(
-			"ACME-2 still holds land.lock mid push or merge",
+			"waited for ACME-2 to finish its push or merge",
 		);
+		expect(JSON.stringify(result?.stop)).not.toContain("left running");
 	} finally {
 		vi.useRealTimers();
 		release();
-		await merging;
 	}
 }, 40_000);
 

@@ -42,7 +42,7 @@ const run = (epic: string, n: number, voided = false): RunResult => {
 		finishedAt: "2026-12-01T09:00:00Z",
 		artifacts: "",
 		exitCode: 0,
-		tools: { portia: { sha: "abc123" } },
+		tools: { portia: { sha: "abc123", executable: { sha: "abc123" } } },
 		scores,
 		...(voided ? { void: { reason: "crash", at: "2026-12-01" } } : {}),
 	};
@@ -88,6 +88,61 @@ describe("releaseCheck", () => {
 });
 
 describe("checkRelease", () => {
+	it("fails figures filed under a name later checks will not read", () => {
+		const dir = releases({ "0.1.0": [1, 100] });
+		writeFileSync(
+			join(dir, "latest.json"),
+			JSON.stringify({
+				version: "0.2.0",
+				suite: "v1",
+				sha: "a",
+				passRate: 1,
+				tokens: 100,
+			}),
+		);
+		const r = checkRelease(dir, "0.2.0");
+		expect(r.ok).toBe(false);
+		expect(r.reasons.join()).toContain(
+			"later checks read them from 0.2.0.json",
+		);
+	});
+
+	it("fails figures out of range", () => {
+		for (const [passRate, tokens, said] of [
+			[1.5, 100, "passRate is 1.5, outside 0 to 1"],
+			[-0.1, 100, "passRate is -0.1, outside 0 to 1"],
+			[0.5, -1, "tokens is -1, below 0"],
+		] as const) {
+			const r = checkRelease(
+				releases({ "0.2.0": [passRate, tokens] }),
+				"0.2.0",
+			);
+			expect(r.ok).toBe(false);
+			expect(r.reasons.join()).toContain(said);
+		}
+		const tagged = checkRelease(
+			releases({ "0.2.0": [1, 100] }),
+			"0.2.0",
+			undefined,
+			undefined,
+			undefined,
+			() => [
+				{
+					version: "0.1.0",
+					text: JSON.stringify({
+						version: "0.1.0",
+						suite: "v1",
+						sha: "a",
+						passRate: 2,
+						tokens: 100,
+					}),
+				},
+			],
+		);
+		expect(tagged.ok).toBe(false);
+		expect(tagged.reasons.join()).toContain("passRate is 2, outside 0 to 1");
+	});
+
 	it("compares with the latest earlier version, by number", () => {
 		const dir = releases({
 			"0.9.0": [1, 100],
@@ -353,6 +408,32 @@ describe("figuresFor", () => {
 			figuresFor([...all.slice(1), run("ACME-400", 9, true)], suite, "abc"),
 		).toThrow("not counted");
 		expect(() => figuresFor(all.slice(3), suite, "abc")).toThrow("2 run(s)");
+	});
+
+	it("does not count a run whose portia executable is not its recorded commit, clean", () => {
+		const exe = (executable?: object): RunResult => ({
+			...run("ACME-400", 9),
+			tools: {
+				portia: { sha: "abc123", ...(executable ? { executable } : {}) },
+			},
+		});
+		const firstThree = (extra: RunResult[]) => [
+			...all.filter((r) => !(r.arm === "portia" && r.epic === "ACME-400")),
+			...three.filter((r) => r.epic === "ACME-400").slice(0, 2),
+			...extra,
+		];
+		// Two good runs and one that cannot show its executable: two, not three, count.
+		for (const bad of [
+			exe(),
+			exe({ sha: "def456" }),
+			exe({ sha: "abc123", dirty: true }),
+		])
+			expect(() => figuresFor(firstThree([bad]), suite, "abc")).toThrow(
+				"ACME-400 has 2 run(s)",
+			);
+		expect(
+			figuresFor(firstThree([exe({ sha: "abc123" })]), suite, "abc"),
+		).toEqual({ passRate: 1, tokens: 200 });
 	});
 
 	it("refuses an arm short of runs on an epic", () => {

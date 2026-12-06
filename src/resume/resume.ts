@@ -5,6 +5,7 @@ import { waitOf } from "../core/park";
 import { appendRow, readRows } from "../core/runlog";
 import { DECIDING, deriveStates, scheduleOf, waveGateDue } from "../core/state";
 import type { ParentPlan, RunRow } from "../core/types";
+import { failedReviewAt } from "../gate/review";
 import { landRunning, transitionLanded } from "../land/land";
 import type { Tracker } from "../plan/tracker";
 import { questionsWaiting } from "../questions/questions";
@@ -28,6 +29,8 @@ interface Merged {
 	headRefName: string;
 	number: number;
 	mergeCommit: { oid: string } | null;
+	/** The head GitHub merged; older callers' fakes may leave it out. */
+	headRefOid?: string;
 }
 
 const lastAttempt = (rows: RunRow[], child: string): number =>
@@ -80,7 +83,7 @@ export async function resume(
 			"--limit",
 			"200",
 			"--json",
-			"headRefName,number,mergeCommit",
+			"headRefName,number,mergeCommit,headRefOid",
 		],
 		{ cwd: ctx.repoRoot },
 	);
@@ -145,7 +148,17 @@ export async function resume(
 		const viaPr =
 			typeof landedRow?.data?.pr === "number" &&
 			mergedNumbers.has(landedRow.data.pr);
-		if (m && !logged && !running) {
+		const blocked =
+			m && !logged && !running
+				? failedReviewAt(rows, c.key, m.headRefOid)
+				: undefined;
+		if (m && blocked) {
+			// Merged past a review that failed at that very head: the log cannot explain it, so
+			// a person looks before it counts as landed.
+			problems.push(
+				`${c.key}: PR #${m.number} was merged into ${base} at ${m.headRefOid}, but the child review of that head failed; not recording it landed. Check the merge, then record it with portia land ${c.key} --parent ${plan.key} --merged-in ${m.number}`,
+			);
+		} else if (m && !logged && !running) {
 			// The crash may have fallen between merge and the tracker transition, so the
 			// transition is left pending for the retry below, bounded like a land's.
 			appendRow(ctx.dir, {

@@ -7,8 +7,13 @@ import { PortiaProblem } from "../core/exit";
 import { appendRow, readRows } from "../core/runlog";
 import type { ChildPlan, ParentPlan } from "../core/types";
 import { readEnv } from "../env/env";
-import { lockHolder, withLock } from "../gate/lock";
-import { reviewChild, reviewOutcome } from "../gate/review";
+import { LockWaitAborted, lockHolder, withLock } from "../gate/lock";
+import {
+	failedReviewAt,
+	recordReusedReview,
+	reviewChild,
+	reviewOutcome,
+} from "../gate/review";
 import { type GateReport, gateVars } from "../gate/run";
 import { secretStep } from "../gate/secrets";
 import type { Tracker } from "../plan/tracker";
@@ -500,9 +505,12 @@ async function alreadyMerged(
 		m = (JSON.parse(r.stdout || "[]") as (typeof m)[])[0];
 	} catch {}
 	if (r.code !== 0 || !m) return undefined;
-	const logged = readRows(ctx.dir).rows.some(
-		(x) => x.child === key && x.stage === "landed",
-	);
+	const rows = readRows(ctx.dir).rows;
+	const logged = rows.some((x) => x.child === key && x.stage === "landed");
+	if (!logged && failedReviewAt(rows, key, m.headRefOid))
+		throw new PortiaProblem(
+			`${key}: PR #${m.number} was merged into ${base} at ${m.headRefOid}, whose child review failed; nothing was recorded. Check the merge, then record it with portia land ${key} --parent ${ctx.plan.key} --merged-in ${m.number}`,
+		);
 	return { pr: m.number, sha: m.headRefOid ?? "", logged };
 }
 
@@ -559,11 +567,27 @@ function readPassed(dir: string, key: string): string[] {
 }
 
 /**
+ * Gate checks Portia runs itself on the diff alone: they give the same answer every time, so
+ * a second run on the same head cannot pass where the first failed.
+ */
+const DETERMINISTIC_STEPS = new Set([
+	"debt",
+	"secrets",
+	"specs",
+	"satisfiable",
+]);
+/** Whether a failed gate failed only at steps a second run on the same head might pass. */
+const mayBeFlaky = (report: GateReport) =>
+	report.steps.some((s) => !s.ok) &&
+	report.steps.every((s) => s.ok || !DETERMINISTIC_STEPS.has(s.name));
+
+/**
  * The exit gate on the rebased head (R6). A pass is remembered by the tree it ran on, the
  * integration tip under it and `ctx.gateInputs` (everything else the gate reads), and only
  * with a clean worktree, so landing the same tree on the same tip again (after CI or GitHub
  * failed the last try) does not run the gate twice. Only passes `land` ran itself count; a
- * worker's own `portia gate exit` never does.
+ * worker's own `portia gate exit` never does. A gate that fails at a step that may be flaky
+ * runs once more on the same head, and lands if that run passes.
  */
 async function exitGate(
 	ctx: LandCtx,
@@ -588,7 +612,20 @@ async function exitGate(
 		return { kind: "exit", ok: true, steps: [] };
 	}
 	// Pinned to `onto`: a sibling's fetch may move origin/<base> while this gate runs.
-	const report = await ctx.gate(key, onto, landed, signal);
+	let report = await ctx.gate(key, onto, landed, signal);
+	// A step that can be flaky gets one more run on the same rebased head before the child goes
+	// back to its worker, which would only produce the same head again.
+	if (!report.ok && !signal?.aborted && mayBeFlaky(report)) {
+		const failed = report.steps.filter((x) => !x.ok).map((x) => x.name);
+		console.error(
+			`${key}: the exit gate failed on the rebased head at ${failed.join(", ")}; running it once more before sending it back to the worker`,
+		);
+		report = await ctx.gate(key, onto, landed, signal);
+		if (report.ok)
+			console.error(
+				`${key}: the exit gate passed on its second run on the same head; landing`,
+			);
+	}
 	if (report.ok && id && !isDryRun())
 		writeFileAtomic(
 			passedFile(ctx.dir, key),
@@ -649,9 +686,16 @@ export async function land(
 	try {
 		return await withLock(
 			ctx.dir,
-			() => {
+			async () => {
 				entered = true;
-				return landAlone(key, ctx, signal);
+				try {
+					return await landAlone(key, ctx, signal);
+				} catch (e) {
+					// A cancelled land stops waiting for land.lock or the heavy lock at once.
+					if (e instanceof LockWaitAborted && signal?.aborted)
+						return cancelled(key);
+					throw e;
+				}
 			},
 			{ name: childLandLock(key), timeoutMs: 0, pollMs: 1 },
 		);
@@ -752,7 +796,8 @@ async function landAlone(
 	}
 	const env = readEnv(dir, key);
 	const cwd = env.worktree;
-	const lock = { ...ctx.lockOpts, name: LAND_LOCK };
+	// A cancel stops a wait for the lock; a holder runs on, so a push or merge is never cut.
+	const lock = { ...ctx.lockOpts, name: LAND_LOCK, signal };
 	if (direct) {
 		// A land that died after its push and before its landed row: record it, push nothing.
 		const found = await withLock(
@@ -802,6 +847,7 @@ async function landAlone(
 			console.error(
 				`${key}: the child review already passed this diff; not reviewing it again at ${sha}`,
 			);
+			recordReusedReview(dir, key, onto, sha);
 			return undefined;
 		}
 		const verdict = await reviewChild({
@@ -923,6 +969,7 @@ async function landAlone(
 			},
 			lock,
 		);
+		if (signal?.aborted) return cancelled(key);
 		if (await abortStaleRebase(ctx, cwd))
 			console.error(`${key}: aborted a rebase an earlier land left unfinished`);
 		if ((await exec("git", ["rebase", onto], { cwd })).code !== 0) {
@@ -935,19 +982,20 @@ async function landAlone(
 		const sha = await revParse(ctx, "HEAD", cwd);
 		// The gate may have been a remembered pass, or skipped the scan; nothing leaves unscanned,
 		// by either route.
+		// Killed with the land, like the gate: it runs before anything is pushed.
 		const secrets = await secretStep(
-			exec,
+			killable.exec,
 			cwd,
 			ctx.profile,
 			{ base: onto, head: sha },
 			gateVars(ctx.profile, env.envFile),
 		);
+		if (signal?.aborted) return cancelled(key);
 		if (!secrets.ok)
 			return {
 				status: "failed",
 				reason: `secret scan refused to push ${branch} at ${sha}:\n${secrets.tail}`,
 			};
-		if (signal?.aborted) return cancelled(key);
 		if (direct) return landDirect(onto, landed, sha);
 		await must(
 			exec,

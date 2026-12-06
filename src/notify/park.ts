@@ -21,6 +21,11 @@ export interface NotifyCtx {
 	notify: NotifySpec;
 	platform?: NodeJS.Platform;
 	log?: (s: string) => void;
+	/**
+	 * Cancels the reminders still to send. One already attempted stays marked; one never
+	 * attempted is left unmarked, so the next check sends it.
+	 */
+	signal?: AbortSignal;
 }
 
 /** Each run's reminders already sent, by `<child>@<park time>`. */
@@ -125,7 +130,8 @@ function readReminders(dir: string): Record<string, string> {
  * Announces once more each question that has waited on the person for `remindMin`
  * minutes. The reminder is recorded before it is sent, under a lock, so however many
  * callers check, and whether or not the notifier works, a park is reminded at most once.
- * Returns the children reminded.
+ * Once `ctx.signal` aborts, no further reminder is marked or sent: those are left for the
+ * next check. Returns the children reminded.
  */
 export async function remindParks(o: {
 	dir: string;
@@ -151,6 +157,7 @@ export async function remindParks(o: {
 			const sent = readReminders(o.dir);
 			const out: string[] = [];
 			for (const { child, w } of due) {
+				if (o.ctx.signal?.aborted) break;
 				const id = `${child}@${w.at}`;
 				if (sent[id]) continue;
 				sent[id] = new Date(now).toISOString();

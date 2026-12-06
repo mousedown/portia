@@ -26,7 +26,11 @@ const profile = {
  * `merge` is what `git merge origin/main` does: "clean" moves the tip, "conflict" fails with
  * unmerged files, "error" fails with none.
  */
-function setup(merge: "clean" | "up-to-date" | "conflict" | "error") {
+function setup(
+	merge: "clean" | "up-to-date" | "conflict" | "error",
+	/** A land that pushes this tip once the base update has pushed its own. */
+	landAfterBase?: string,
+) {
 	const dir = join(mkdtempSync(join(tmpdir(), "portia-wave-base-")), "run");
 	mkdirSync(dir);
 	appendRow(dir, {
@@ -41,7 +45,10 @@ function setup(merge: "clean" | "up-to-date" | "conflict" | "error") {
 	const f = fakeExec((c) => {
 		if (c.cmd !== "git") return undefined;
 		if (c.args[0] === "rev-parse") return { stdout: `${tip}\n` };
-		if (c.args[0] === "reset") tip = origin;
+		if (c.args[0] === "reset") {
+			const to = c.args[2] ?? "";
+			tip = to.startsWith("origin/") ? origin : to;
+		}
 		if (c.args[0] === "merge" && c.args[1] === "--no-edit") {
 			if (merge === "conflict") return { code: 1, stderr: "CONFLICT" };
 			if (merge === "error")
@@ -53,7 +60,7 @@ function setup(merge: "clean" | "up-to-date" | "conflict" | "error") {
 		}
 		if (c.args[0] === "diff" && c.args.includes("--diff-filter=U"))
 			return { stdout: merge === "conflict" ? "src/a.ts\n" : "" };
-		if (c.args[0] === "push") origin = tip;
+		if (c.args[0] === "push") origin = landAfterBase ?? tip;
 		return undefined;
 	});
 	const integration = mkdtempSync(join(tmpdir(), "portia-int-"));
@@ -81,6 +88,24 @@ it("brings the integration branch up to main and pushes it before the steps run"
 	expect(pushed).toBeGreaterThan(merged);
 	expect(ran).toBeGreaterThan(pushed);
 	expect(r.tip).toBe("bbb222");
+});
+
+it("gates exactly the tip the base update pushed, even when a land pushes in between", async () => {
+	const s = setup("clean", "ccc333");
+	const r = await runWaveGate(s.ctx, 0);
+	expect(r.ok).toBe(true);
+	expect(r.tip).toBe("bbb222");
+	const lines = s.calls.map(s.line);
+	const reset = lines.lastIndexOf("git reset --hard bbb222");
+	expect(reset).toBeGreaterThan(
+		lines.indexOf("git push origin HEAD:portia/ACME-0"),
+	);
+	expect(lines.indexOf("sh -c bun test")).toBeGreaterThan(reset);
+	expect(readRows(s.dir).rows.at(-1)).toMatchObject({
+		stage: "wave-gate",
+		status: "pass",
+		data: { wave: 0, tip: "bbb222" },
+	});
 });
 
 it("does not push when main has not moved", async () => {
