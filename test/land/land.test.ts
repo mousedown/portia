@@ -20,6 +20,7 @@ import { PortiaProblem } from "../../src/core/exit";
 import { appendRow, previousAttempt, readRows } from "../../src/core/runlog";
 import { withLock } from "../../src/gate/lock";
 import type { GateReport } from "../../src/gate/run";
+import { LAND_LOCK } from "../../src/land/integration";
 import {
 	bucketOf,
 	initIntegration,
@@ -285,6 +286,89 @@ it("an exit gate that fails twice on the rebased head fails the land, and a dete
 	});
 	expect(await land("ACME-2", debt.ctx)).toMatchObject({ status: "failed" });
 	expect(debtRuns).toBe(1);
+});
+
+it("a cancelled land waiting on land.lock stops at once, with nothing pushed", async () => {
+	const s = await setup();
+	s.ctx.lockOpts = { timeoutMs: 60_000, pollMs: 10_000 };
+	let release!: () => void;
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let taken!: () => void;
+	const holding = new Promise<void>((r) => {
+		taken = r;
+	});
+	// A sibling's merge holds land.lock.
+	const sibling = withLock(
+		s.dir,
+		async () => {
+			taken();
+			await held;
+		},
+		{ name: LAND_LOCK },
+	);
+	await holding;
+	const before = s.ghCalls.length;
+	const cut = new AbortController();
+	const start = Date.now();
+	const landing = land("ACME-2", s.ctx, cut.signal);
+	setTimeout(() => cut.abort(), 100);
+	expect(await landing).toMatchObject({
+		status: "failed",
+		infra: true,
+		reason: expect.stringContaining("cancelled"),
+	});
+	expect(Date.now() - start).toBeLessThan(5_000);
+	expect(
+		s.ghCalls
+			.slice(before)
+			.filter((a) => a[1] === "create" || a[1] === "merge"),
+	).toEqual([]);
+	expect(
+		(
+			await realExec("git", ["ls-remote", "origin", "portia/ACME-2"], {
+				cwd: s.wt,
+			})
+		).stdout,
+	).toBe("");
+	release();
+	await sibling;
+});
+
+it("a cancelled land stops its pre-push secret scan at once, with nothing pushed", async () => {
+	const s = await setup();
+	s.ctx.profile = {
+		...s.ctx.profile,
+		gates: {
+			...s.ctx.profile.gates,
+			secretScan: { cmd: "sleep 30", allow: [] },
+		},
+	};
+	await realGit(s.wt, "commit", "-q", "--allow-empty", "-m", "work");
+	const before = s.ghCalls.length;
+	const cut = new AbortController();
+	const start = Date.now();
+	const landing = land("ACME-2", s.ctx, cut.signal);
+	setTimeout(() => cut.abort(), 500);
+	expect(await landing).toMatchObject({
+		status: "failed",
+		infra: true,
+		reason: expect.stringContaining("cancelled"),
+	});
+	expect(Date.now() - start).toBeLessThan(10_000);
+	expect(
+		s.ghCalls
+			.slice(before)
+			.filter((a) => a[1] === "create" || a[1] === "merge"),
+	).toEqual([]);
+	expect(
+		(
+			await realExec("git", ["ls-remote", "origin", "portia/ACME-2"], {
+				cwd: s.wt,
+			})
+		).stdout,
+	).toBe("");
 });
 
 it("refuses to push a child whose head adds a secret, even when its gate passed, without echoing it", async () => {

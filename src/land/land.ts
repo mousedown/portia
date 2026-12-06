@@ -7,7 +7,7 @@ import { PortiaProblem } from "../core/exit";
 import { appendRow, readRows } from "../core/runlog";
 import type { ChildPlan, ParentPlan } from "../core/types";
 import { readEnv } from "../env/env";
-import { lockHolder, withLock } from "../gate/lock";
+import { LockWaitAborted, lockHolder, withLock } from "../gate/lock";
 import { reviewChild, reviewOutcome } from "../gate/review";
 import { type GateReport, gateVars } from "../gate/run";
 import { secretStep } from "../gate/secrets";
@@ -678,9 +678,16 @@ export async function land(
 	try {
 		return await withLock(
 			ctx.dir,
-			() => {
+			async () => {
 				entered = true;
-				return landAlone(key, ctx, signal);
+				try {
+					return await landAlone(key, ctx, signal);
+				} catch (e) {
+					// A cancelled land stops waiting for land.lock or the heavy lock at once.
+					if (e instanceof LockWaitAborted && signal?.aborted)
+						return cancelled(key);
+					throw e;
+				}
 			},
 			{ name: childLandLock(key), timeoutMs: 0, pollMs: 1 },
 		);
@@ -781,7 +788,8 @@ async function landAlone(
 	}
 	const env = readEnv(dir, key);
 	const cwd = env.worktree;
-	const lock = { ...ctx.lockOpts, name: LAND_LOCK };
+	// A cancel stops a wait for the lock; a holder runs on, so a push or merge is never cut.
+	const lock = { ...ctx.lockOpts, name: LAND_LOCK, signal };
 	if (direct) {
 		// A land that died after its push and before its landed row: record it, push nothing.
 		const found = await withLock(
@@ -952,6 +960,7 @@ async function landAlone(
 			},
 			lock,
 		);
+		if (signal?.aborted) return cancelled(key);
 		if (await abortStaleRebase(ctx, cwd))
 			console.error(`${key}: aborted a rebase an earlier land left unfinished`);
 		if ((await exec("git", ["rebase", onto], { cwd })).code !== 0) {
@@ -964,19 +973,20 @@ async function landAlone(
 		const sha = await revParse(ctx, "HEAD", cwd);
 		// The gate may have been a remembered pass, or skipped the scan; nothing leaves unscanned,
 		// by either route.
+		// Killed with the land, like the gate: it runs before anything is pushed.
 		const secrets = await secretStep(
-			exec,
+			killable.exec,
 			cwd,
 			ctx.profile,
 			{ base: onto, head: sha },
 			gateVars(ctx.profile, env.envFile),
 		);
+		if (signal?.aborted) return cancelled(key);
 		if (!secrets.ok)
 			return {
 				status: "failed",
 				reason: `secret scan refused to push ${branch} at ${sha}:\n${secrets.tail}`,
 			};
-		if (signal?.aborted) return cancelled(key);
 		if (direct) return landDirect(onto, landed, sha);
 		await must(
 			exec,

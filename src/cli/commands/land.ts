@@ -102,6 +102,7 @@ export async function landCtx(parent: string): Promise<LandCtx> {
 				regressionGuard,
 				lane,
 				base: onto,
+				signal,
 			});
 		},
 	};

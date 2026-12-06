@@ -48,6 +48,8 @@ export interface GateCtx {
 	 * A land pins it to the commit it rebased onto, which a sibling's fetch cannot move.
 	 */
 	base?: string;
+	/** Cancels a wait for the heavy lock, as the exec's own signal kills a running step. */
+	signal?: AbortSignal;
 }
 export interface GateReport {
 	kind: "task" | "exit";
@@ -212,7 +214,7 @@ export async function runGate(
 				}),
 			);
 		const { r, tail: out } = s.heavy
-			? await withLock(ctx.dir, run)
+			? await withLock(ctx.dir, run, { signal: ctx.signal })
 			: await run();
 		steps.push({ name: s.name, ok: r.code === 0, tail: out });
 		if (r.code !== 0) break;
@@ -240,7 +242,9 @@ export async function runGate(
 					env: vars,
 					keepTail: STEP_TAIL,
 				});
-			const r = ownedStep.heavy ? await withLock(ctx.dir, go) : await go();
+			const r = ownedStep.heavy
+				? await withLock(ctx.dir, go, { signal: ctx.signal })
+				: await go();
 			const run = specRun(o.path, r.code, `${r.stdout}\n${r.stderr}`);
 			proved.push({ id: o.id, path: o.path, kind: run.kind });
 			if (run.kind === "load" || run.kind === "error")

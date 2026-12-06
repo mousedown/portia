@@ -11,7 +11,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { PortiaProblem } from "../../src/core/exit";
-import { lockHolder, withLock, withLockSync } from "../../src/gate/lock";
+import {
+	LockWaitAborted,
+	lockHolder,
+	withLock,
+	withLockSync,
+} from "../../src/gate/lock";
 
 const dir = () => mkdtempSync(join(tmpdir(), "portia-lock-"));
 
@@ -41,6 +46,46 @@ it("times out with a problem rather than waiting forever", async () => {
 		withLock(d, async () => 1, { timeoutMs: 50, pollMs: 10 }),
 	).rejects.toBeInstanceOf(PortiaProblem);
 	await held;
+});
+
+it("a cancelled wait stops at once without taking the lock, and leaves the holder be", async () => {
+	const d = dir();
+	let release!: () => void;
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let taken!: () => void;
+	const holding = new Promise<void>((r) => {
+		taken = r;
+	});
+	const holder = withLock(d, async () => {
+		taken();
+		await held;
+		return "holder";
+	});
+	await holding;
+	const cut = new AbortController();
+	let ran = false;
+	const start = Date.now();
+	const waiting = withLock(
+		d,
+		async () => {
+			ran = true;
+		},
+		{ signal: cut.signal, pollMs: 10_000, timeoutMs: 60_000 },
+	);
+	setTimeout(() => cut.abort(), 50);
+	await expect(waiting).rejects.toBeInstanceOf(LockWaitAborted);
+	expect(Date.now() - start).toBeLessThan(2_000);
+	expect(ran).toBe(false);
+	expect(lockHolder(d, "heavy.lock")).toBe(process.pid);
+	release();
+	expect(await holder).toBe("holder");
+	const before = new AbortController();
+	before.abort();
+	await expect(
+		withLock(d, async () => {}, { signal: before.signal }),
+	).rejects.toBeInstanceOf(LockWaitAborted);
 });
 
 it("reclaims a lock whose PID is no longer alive (Review focus 4)", async () => {

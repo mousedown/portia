@@ -28,8 +28,7 @@ import {
 	scheduleOf,
 } from "../core/state";
 import type { ChildState, ParentPlan, RunRow } from "../core/types";
-import { withLock } from "../gate/lock";
-import { LAND_LOCK, readEpic } from "../land/integration";
+import { readEpic } from "../land/integration";
 import { notifySpec } from "../notify/park";
 import { notifyStall } from "../notify/stall";
 import type { Coupling } from "../plan/coupling";
@@ -416,11 +415,8 @@ export async function drive(parent: string): Promise<DriveResult> {
 		// Wake at least this often, so resume runs again and lands what is ready even when
 		// one job never finishes.
 		const SETTLE_TICK_MS = 60_000;
-		// How long a cancelled land gets to write its outcome before drive returns.
+		// How long a cancelled land gets to write its outcome before drive says it is waiting on it.
 		const CANCEL_GRACE_MS = 10_000;
-		// How long drive waits on land.lock for a push or merge it never kills, before it
-		// returns and leaves that land to finish; resume records its outcome.
-		const LAND_LOCK_WAIT_MS = 3 * 60_000;
 		const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 		// Sooner than the tick when a job reaches the profile's limit before it.
 		// Sooner still when a held park's default comes due at `until`.
@@ -464,7 +460,7 @@ export async function drive(parent: string): Promise<DriveResult> {
 			// A land past the profile's limit never ends: leave it rather than hang on it.
 			const limit = profile.stall.jobMinutes * 60_000;
 			const cancelled: string[] = [];
-			const stillMerging: string[] = [];
+			const waitedOn: string[] = [];
 			await Promise.all(
 				[...busy]
 					.filter(([, b]) => b.kind === "land")
@@ -483,16 +479,14 @@ export async function drive(parent: string): Promise<DriveResult> {
 							b.abort.abort();
 							const grace = sleep(CANCEL_GRACE_MS).then(() => "grace" as const);
 							if ((await Promise.race([b.done, grace])) !== "grace") return;
-							// Still running: it may be mid push or merge, which hold land.lock.
-							try {
-								await withLock(dir, async () => {}, {
-									name: LAND_LOCK,
-									pollMs: 200,
-									timeoutMs: LAND_LOCK_WAIT_MS,
-								});
-							} catch {
-								stillMerging.push(child);
-							}
+							// A cancelled land stops at once while it waits on a lock, gates, reviews or
+							// scans; one still running is mid push or merge, under land.lock. It runs in
+							// this process, so returning would cut it: wait until it has finished.
+							waitedOn.push(child);
+							console.error(
+								`${child}: the cancelled land is mid push or merge; waiting for it to finish`,
+							);
+							await b.done;
 						} finally {
 							clearTimeout(timer);
 						}
@@ -504,10 +498,10 @@ export async function drive(parent: string): Promise<DriveResult> {
 					...final,
 					message: `${final.message}; cancelled the land of ${cancelled.join(", ")}`,
 				};
-			if (stillMerging.length && final.kind === "error")
+			if (waitedOn.length && final.kind === "error")
 				final = {
 					...final,
-					message: `${final.message}; ${stillMerging.join(", ")} still holds land.lock mid push or merge, left running`,
+					message: `${final.message}; waited for ${waitedOn.join(", ")} to finish its push or merge`,
 				};
 			if (landedHere && !epicRan) {
 				const g = await call(ledgerCommand, [plan.key]);

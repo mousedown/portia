@@ -184,7 +184,11 @@ type LockOpts = {
 	name?: string;
 	/** The message for a timeout; it names the lock by default. */
 	problem?: string;
+	/** Stops the wait for the lock, with a `LockWaitAborted`, once it aborts. Never a holder. */
+	signal?: AbortSignal;
 };
+/** A wait for a lock its caller cancelled; the lock was never taken. */
+export class LockWaitAborted extends PortiaProblem {}
 const timedOut = (path: string, opts: LockOpts) =>
 	new PortiaProblem(
 		opts.problem ?? `timed out waiting for the lock at ${path}`,
@@ -206,12 +210,26 @@ export async function withLock<T>(
 	const path = join(dir, opts.name ?? "heavy.lock");
 	if (holding.getStore()?.has(path)) return fn();
 	const deadline = Date.now() + (opts.timeoutMs ?? 60 * 60_000);
+	const { signal } = opts;
+	const aborted = () =>
+		new LockWaitAborted(`the wait for the lock at ${path} was cancelled`);
+	if (signal?.aborted) throw aborted();
 	let token = tryTake(path);
 	let beat = 0;
 	while (token === undefined) {
 		if (Date.now() > deadline) throw timedOut(path, opts);
 		beat = heartbeat(beat);
-		await new Promise((r) => setTimeout(r, jittered(opts.pollMs ?? 250)));
+		// A cancel wakes the wait at once rather than at the next poll.
+		await new Promise<void>((r) => {
+			const done = () => {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", done);
+				r();
+			};
+			const timer = setTimeout(done, jittered(opts.pollMs ?? 250));
+			signal?.addEventListener("abort", done, { once: true });
+		});
+		if (signal?.aborted) throw aborted();
 		token = tryTake(path);
 	}
 	try {
