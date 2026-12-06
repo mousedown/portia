@@ -18,7 +18,7 @@
 
 <sub>Screens are drawn by Portia's own renderer. The epics are invented test data, except [the real run](#what-it-proves) further down.</sub>
 
-Portia is a Claude Code skill plus a small CLI. Point it at an epic or a large story in Jira or GitHub Issues:
+Portia is a Claude Code plugin plus a small CLI. Point it at an epic or a large story in Jira or GitHub Issues:
 
 ```text
 /portia PROJ-123
@@ -34,22 +34,33 @@ Named for the judge in *The Merchant of Venice*, who hears the evidence before a
 
 ## Install
 
-Three steps, from nothing to your first epic. You need [Claude Code](https://docs.claude.com/claude-code) and the [GitHub CLI](https://cli.github.com), logged in, on macOS, Linux or WSL. The installer adds everything else and tells you if either is missing.
+Four steps, from nothing to your first epic. You need [Claude Code](https://docs.claude.com/claude-code) and the [GitHub CLI](https://cli.github.com), logged in, on macOS, Linux or WSL. The installer adds everything else and tells you if either is missing.
 
-**1. Install.** In a terminal:
+**1. Add the plugin.** In Claude Code:
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash
+```text
+/plugin marketplace add mousedown/portia
+/plugin install portia@portia
 ```
 
-**2. Set up your repository.** In a new terminal:
+This gives you the `/portia` and `/portia-setup` skills.
+
+**2. Install the CLI.** In a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash -s -- --no-skills
+```
+
+`--no-skills` leaves the skills to the plugin. Until the CLI is installed, `portia` in Claude Code prints this command.
+
+**3. Set up your repository.** In a new terminal:
 
 ```sh
 cd your-repo
 portia init
 ```
 
-**3. Hand it an epic.** In Claude Code, from the same repository:
+**4. Hand it an epic.** In Claude Code, from the same repository:
 
 ```text
 /portia GH-42
@@ -155,6 +166,7 @@ curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/insta
 | --- | --- |
 | `--ref <ref>` | Install this tag, branch or commit |
 | `--design` | Also install headless Chromium for design checks |
+| `--no-skills` | Install the CLI only, for when the Claude Code plugin carries the skills |
 | `--uninstall` | Remove the command and the skills. Your profiles and run state stay in `~/.portia` |
 
 </details>
@@ -185,14 +197,13 @@ cd portia
 ./scripts/install.sh
 ```
 
-**As a Claude Code plugin.** The plugin carries the skills only; they still need the `portia` command from the installer above.
+**Without the plugin.** The installer on its own links the skills into `~/.claude/skills` as well as installing the CLI:
 
-```text
-/plugin marketplace add mousedown/portia
-/plugin install portia@portia
+```sh
+curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash
 ```
 
-If you also ran the installer, which links the same skills into `~/.claude/skills`, you will see each skill twice, as `/portia` and `/portia:portia`. Either one works. The plugin lives in [`plugin/`](plugin/).
+If you use both the plugin and this full install, you will see each skill twice, as `/portia` and `/portia:portia`. Either one works. The plugin lives in [`plugin/`](plugin/).
 
 **From npm** is not available yet: `@mousedown/portia` is published with the first release.
 
@@ -323,6 +334,14 @@ See [`portia view`](docs/reference.md#watching-runs-portia-view) for the rest.
 - **[portia.run](https://portia.run)**: the site.
 - **[Reference](docs/reference.md)**: how a run works, every profile field, the plan block format, the CLI, gates, safety rules and development.
 - **[Full example profile](examples/profile.example.ts)**: every option, including a database, Docker services and design checks.
+
+## Privacy
+
+Portia has no server and collects nothing. It sends no data anywhere of its own.
+
+- **What runs:** Claude Code, `git`, the GitHub CLI and your tracker's CLI, on your machine and signed in as you. Claude Code sends your sessions to Anthropic as it always does. `gh` reads your issues and pushes branches and PRs to your repositories.
+- **The plan page** is published as a private Claude page under your own account. It loads its fonts from Google Fonts when it is opened.
+- **What it keeps:** profiles and run state under `~/.portia` on your machine.
 
 ## Security
 
