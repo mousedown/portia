@@ -2,6 +2,7 @@ import picomatch from "picomatch";
 import { accountsOf, allLimited } from "../core/accounts";
 import type { Profile } from "../core/config";
 import { appendRow } from "../core/runlog";
+import { isReviewFindings } from "../gate/review";
 import { isUsageLimit, NOT_LOGGED_IN } from "../worker/usage-limit";
 
 export type DecisionKind = "failure" | "park-answerable" | "touches-mismatch";
@@ -59,7 +60,9 @@ function rule(
 							: "the worker's account hit its usage limit; another account takes the retry, which spends none",
 					};
 		}
-		if (NEVER_RETRY.test(f.reason))
+		// A review's findings are decided on attempts like any other review result: a title
+		// such as "cancel the secret scan" is about the code, not a leak or a denial.
+		if (!isReviewFindings(f.reason) && NEVER_RETRY.test(f.reason))
 			return {
 				answer: "park",
 				why: "the failure mentions permissions or secrets; a retry will not fix it",

@@ -15,6 +15,15 @@ export interface ReviewFinding {
 	line?: number;
 }
 export type ReviewStatus = "clean" | "findings" | "error";
+
+/** How the reason of a land the child review's findings blocked begins. */
+const FINDINGS_REASON = "the child review found ";
+/**
+ * Whether a failure's reason is a child review's findings. Their titles are the reviewer's
+ * words about the code, so "secret" or "permission" in them is not a leak or a denial.
+ */
+export const isReviewFindings = (reason: string) =>
+	reason.trimStart().startsWith(FINDINGS_REASON);
 export interface ReviewVerdict {
 	status: ReviewStatus;
 	exit: number;
@@ -142,8 +151,8 @@ export function reviewOutcome(
 		status: spec.onFindings === "park" ? "parked" : "failed",
 		review: "findings",
 		reason: n
-			? `the child review found ${n} finding${n === 1 ? "" : "s"} at ${at}\n${findingLines(v.findings)}`
-			: `the child review found findings at ${at}\n${out}`,
+			? `${FINDINGS_REASON}${n} finding${n === 1 ? "" : "s"} at ${at}\n${findingLines(v.findings)}`
+			: `${FINDINGS_REASON}findings at ${at}\n${out}`,
 	};
 }
 

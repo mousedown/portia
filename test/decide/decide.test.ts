@@ -7,6 +7,7 @@ import { testProfile } from "../../src/core/config";
 import { readRows } from "../../src/core/runlog";
 import { decide, type JevClient } from "../../src/decide/decide";
 import { httpJev } from "../../src/decide/jev";
+import { reviewOutcome } from "../../src/gate/review";
 
 const dir = () => mkdtempSync(join(tmpdir(), "portia-dec-"));
 const off = testProfile();
@@ -64,6 +65,46 @@ describe("rules answer first", () => {
 				await decide(
 					"failure",
 					{ ...base, failure: { reason, attempts: 1 } },
+					{ profile: off, dir: dir() },
+				)
+			).answer,
+		).toBe("park");
+	});
+	it("decides a review finding that mentions a secret or a permission on its attempts, like any review result", async () => {
+		const blocked = reviewOutcome(
+			{
+				status: "findings",
+				exit: 1,
+				tail: "",
+				findings: [
+					{
+						severity: "P2",
+						message: "Cancel the pre-push secret scan when the landing expires",
+						file: "src/land/land.ts",
+					},
+					{
+						severity: "P2",
+						message: "Check the permission denied path",
+						file: "src/x.ts",
+					},
+				],
+			},
+			{ timeoutMs: 1_200_000, onFindings: "fail" },
+			"e359459aaaaaaaa",
+		);
+		const reason = blocked?.reason ?? "";
+		expect(reason).toMatch(/secret scan/);
+		const first = await decide(
+			"failure",
+			{ ...base, failure: { reason, attempts: 1 } },
+			{ profile: off, dir: dir() },
+		);
+		expect(first).toMatchObject({ answer: "retry", why: "attempt 1 of 2" });
+		expect(
+			(
+				await decide(
+					"failure",
+					{ ...base, failure: { reason, attempts: 2 } },
 					{ profile: off, dir: dir() },
 				)
 			).answer,
