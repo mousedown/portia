@@ -242,6 +242,51 @@ it("fails a child whose exit gate fails on the rebased head (R6)", async () => {
 	expect(s.ghCalls.some((a) => a[1] === "merge")).toBe(false);
 });
 
+it("an exit gate that fails once on the rebased head and passes on its re-run lands, with no new dispatch", async () => {
+	let runs = 0;
+	const s = await setup(async () => {
+		runs++;
+		return runs === 1
+			? {
+					kind: "exit" as const,
+					ok: false,
+					steps: [{ name: "unit", ok: false, tail: "1 flaky failure" }],
+				}
+			: passGate();
+	});
+	expect(await land("ACME-2", s.ctx)).toMatchObject({ status: "landed" });
+	expect(runs).toBe(2);
+	expect(s.ghCalls.some((a) => a[1] === "merge")).toBe(true);
+});
+
+it("an exit gate that fails twice on the rebased head fails the land, and a deterministic check is not re-run", async () => {
+	let runs = 0;
+	const s = await setup(async () => {
+		runs++;
+		return {
+			kind: "exit" as const,
+			ok: false,
+			steps: [{ name: "unit", ok: false, tail: "1 failed" }],
+		};
+	});
+	expect(await land("ACME-2", s.ctx)).toMatchObject({ status: "failed" });
+	expect(runs).toBe(2);
+	let debtRuns = 0;
+	const debt = await setup(async () => {
+		debtRuns++;
+		return {
+			kind: "exit" as const,
+			ok: false,
+			steps: [
+				{ name: "unit", ok: true, tail: "" },
+				{ name: "debt", ok: false, tail: "todo: src/x.ts" },
+			],
+		};
+	});
+	expect(await land("ACME-2", debt.ctx)).toMatchObject({ status: "failed" });
+	expect(debtRuns).toBe(1);
+});
+
 it("refuses to push a child whose head adds a secret, even when its gate passed, without echoing it", async () => {
 	const s = await setup();
 	const key = `sk${"_live_"}Q3tZ7rKx2M5vB8nWp4Ls9Hd6`;

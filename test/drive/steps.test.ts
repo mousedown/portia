@@ -171,6 +171,67 @@ describe("specsSignoff", () => {
 		).toEqual({ signed: "none", attempt: 2, head: "h2" });
 	});
 
+	it("carries a yes over to a later attempt that finished on the same head, and only then", () => {
+		const doneAt = (attempt: number, head: string) =>
+			row({
+				child: "S",
+				attempt,
+				stage: "result",
+				status: "done",
+				data: { head },
+			});
+		const signedAt = (attempt: number, status: string, commit: string) =>
+			row({
+				child: "S",
+				attempt,
+				stage: "signoff",
+				status,
+				data: { by: "person", commit },
+			});
+		expect(
+			specsSignoff(
+				[doneAt(1, "abc"), signedAt(1, "approved", "abc"), doneAt(2, "abc")],
+				"S",
+			),
+		).toEqual({ signed: "approved" });
+		expect(
+			specsSignoff(
+				[doneAt(1, "abc"), signedAt(1, "approved", "abc"), doneAt(2, "def")],
+				"S",
+			),
+		).toEqual({ signed: "none", attempt: 2, head: "def" });
+		// A no given on that head after the yes stands.
+		expect(
+			specsSignoff(
+				[
+					doneAt(1, "abc"),
+					signedAt(1, "approved", "abc"),
+					doneAt(2, "abc"),
+					signedAt(2, "rejected", "abc"),
+					doneAt(3, "abc"),
+				],
+				"S",
+			),
+		).toEqual({ signed: "none", attempt: 3, head: "abc" });
+		// An amendment's sign-off is not the spine's.
+		expect(
+			specsSignoff(
+				[
+					doneAt(1, "abc"),
+					row({
+						child: "S",
+						attempt: 1,
+						stage: "signoff",
+						status: "approved",
+						data: { by: "person", commit: "abc", amends: "specs/a.ts" },
+					}),
+					doneAt(2, "abc"),
+				],
+				"S",
+			),
+		).toEqual({ signed: "none", attempt: 2, head: "abc" });
+	});
+
 	it("reads the yes or the no with its note", () => {
 		expect(specsSignoff([done(1), signed(1, "approved")], "S")).toEqual({
 			signed: "approved",

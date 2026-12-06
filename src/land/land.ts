@@ -559,11 +559,27 @@ function readPassed(dir: string, key: string): string[] {
 }
 
 /**
+ * Gate checks Portia runs itself on the diff alone: they give the same answer every time, so
+ * a second run on the same head cannot pass where the first failed.
+ */
+const DETERMINISTIC_STEPS = new Set([
+	"debt",
+	"secrets",
+	"specs",
+	"satisfiable",
+]);
+/** Whether a failed gate failed only at steps a second run on the same head might pass. */
+const mayBeFlaky = (report: GateReport) =>
+	report.steps.some((s) => !s.ok) &&
+	report.steps.every((s) => s.ok || !DETERMINISTIC_STEPS.has(s.name));
+
+/**
  * The exit gate on the rebased head (R6). A pass is remembered by the tree it ran on, the
  * integration tip under it and `ctx.gateInputs` (everything else the gate reads), and only
  * with a clean worktree, so landing the same tree on the same tip again (after CI or GitHub
  * failed the last try) does not run the gate twice. Only passes `land` ran itself count; a
- * worker's own `portia gate exit` never does.
+ * worker's own `portia gate exit` never does. A gate that fails at a step that may be flaky
+ * runs once more on the same head, and lands if that run passes.
  */
 async function exitGate(
 	ctx: LandCtx,
@@ -588,7 +604,20 @@ async function exitGate(
 		return { kind: "exit", ok: true, steps: [] };
 	}
 	// Pinned to `onto`: a sibling's fetch may move origin/<base> while this gate runs.
-	const report = await ctx.gate(key, onto, landed, signal);
+	let report = await ctx.gate(key, onto, landed, signal);
+	// A step that can be flaky gets one more run on the same rebased head before the child goes
+	// back to its worker, which would only produce the same head again.
+	if (!report.ok && !signal?.aborted && mayBeFlaky(report)) {
+		const failed = report.steps.filter((x) => !x.ok).map((x) => x.name);
+		console.error(
+			`${key}: the exit gate failed on the rebased head at ${failed.join(", ")}; running it once more before sending it back to the worker`,
+		);
+		report = await ctx.gate(key, onto, landed, signal);
+		if (report.ok)
+			console.error(
+				`${key}: the exit gate passed on its second run on the same head; landing`,
+			);
+	}
 	if (report.ok && id && !isDryRun())
 		writeFileAtomic(
 			passedFile(ctx.dir, key),

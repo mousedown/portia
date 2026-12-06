@@ -388,7 +388,12 @@ export function parkRepeats(
 	return out.reverse();
 }
 
-/** Where the spine's specs stand: its last done result, and the sign-off recorded for that attempt. */
+/**
+ * Where the spine's specs stand: its last done result, and the sign-off recorded for that
+ * attempt. With none for it, a yes given to an earlier attempt that finished on the same
+ * head carries over: the same commit holds the same spec files, so the person would only be
+ * asked again about what they already signed off. A later no on that head undoes it.
+ */
 export type SpecsSignoff =
 	| { signed: "none"; attempt: number; head: string }
 	| { signed: "approved" }
@@ -411,6 +416,19 @@ export function specsSignoff(
 	if (signed?.status === "approved") return { signed: "approved" };
 	if (signed?.status === "rejected")
 		return { signed: "rejected", note: str(signed.data?.note) || undefined };
+	const head = str(result.data?.head);
+	const sameHead = head
+		? rows
+				.filter(
+					(r) =>
+						r.child === spine &&
+						r.stage === "signoff" &&
+						!r.data?.amends &&
+						str(r.data?.commit) === head,
+				)
+				.at(-1)
+		: undefined;
+	if (sameHead?.status === "approved") return { signed: "approved" };
 	return {
 		signed: "none",
 		attempt: result.attempt,
