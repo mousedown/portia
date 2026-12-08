@@ -409,6 +409,18 @@ const ProfileFields = z.object({
 	denyRules: z.array(z.string()),
 	workers: Workers.prefault({}),
 	notify: Notify,
+	/**
+	 * Optional: the GitHub identity and allowance. `tokenCommand` (argv, run without a shell)
+	 * prints the token every `gh` call and every worker gets as GH_TOKEN; absent, gh's own
+	 * login is used. `reserve` is the calls kept back before a GitHub call waits for the reset.
+	 */
+	github: z
+		.object({
+			tokenCommand: z.array(z.string().min(1)).nonempty().optional(),
+			reserve: z.number().int().nonnegative().optional(),
+		})
+		.strict()
+		.optional(),
 });
 /** The fields, and a `waveGate` naming only steps the epic gate has. */
 export const ProfileSchema = ProfileFields.superRefine((p, ctx) => {

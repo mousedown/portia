@@ -340,8 +340,26 @@ export function withNetRetry(inner: Exec, o: RetryOpts = {}): Exec {
 	};
 }
 
-export const realExec: Exec = (cmd, args, opts) =>
-	withNetRetry(isDryRun() ? dryRun(spawner) : spawner)(cmd, args, opts);
+let github: ((e: Exec) => Exec) | undefined;
+/**
+ * The GitHub layer (see `useGithub`) between `realExec`'s retries and the spawner, so a
+ * rate-limit wait never spends a backoff attempt. Returns a function that restores the
+ * previous one.
+ */
+export function useGithubLayer(
+	wrap: ((e: Exec) => Exec) | undefined,
+): () => void {
+	const prev = github;
+	github = wrap;
+	return () => {
+		github = prev;
+	};
+}
+
+export const realExec: Exec = (cmd, args, opts) => {
+	const base = isDryRun() ? dryRun(spawner) : spawner;
+	return withNetRetry(github ? github(base) : base)(cmd, args, opts);
+};
 
 export async function must(
 	exec: Exec,

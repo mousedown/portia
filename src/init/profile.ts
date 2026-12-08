@@ -235,6 +235,9 @@ export default {
 	spend: { worker: 2_000_000, wave: 4_000_000, epic: 8_000_000 },
 	maxRetries: 1,
 	denyRules: ["Bash(gh pr merge*)", "Bash(git push*main*)"],
+	// A GitHub identity of its own, with its own rate limit: a command that prints a token
+	// (bare, or JSON { token, expiresAt }), given to every gh call and worker as GH_TOKEN.
+	// github: { tokenCommand: ["my-token-command"] },
 };
 `;
 }

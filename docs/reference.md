@@ -246,6 +246,7 @@ A fully commented profile for a fictional monorepo, showing every option (Postgr
 | `denyRules` | — | Claude Code permission deny rules `portia permissions` adds to the checkout's local settings. |
 | `notify` | `{ remindMin: 30 }` | How a park for the person is announced: a desktop notification, then once more after `remindMin` minutes if still unanswered. `onPark` replaces the desktop notification with a command (`{parent}`, `{child}`, `{question}`, `{attempt}`); `false` switches it off. See [Parked questions](#parked-questions). |
 | `workers` | `{ mode: "subagent" }`; `portia init` writes `"detached"` | How workers run. `mode`: `"subagent"` (a background subagent in the orchestrator's session) or `"detached"` (a headless process the CLI starts; see [Detached workers](#detached-workers); `portia drive` requires it). `command` (default `"claude"`), `args` (default `["--output-format", "stream-json", "--verbose"]`; Portia adds `--settings <file> --add-dir <run dir> --tools <role's tools> --strict-mcp-config --mcp-config <file> -p --model <model>` after them) `stallMin` (default `20`; keep it longer than your slowest quiet command), `probeTimeoutSec` (default `30`: one probe command, `git log`, `git status` or `ps`, taking longer is killed and counts as no progress seen), `waitMin` (default `240`: one `portia worker wait` returns a stall after that long in all; the worker goes on), `accounts` (default `[]`), `limitCooldownMin` (default `60`) and `roles` (default `{}`) apply only to detached workers; see [Accounts](#accounts) and [Worker tools](#worker-tools). |
+| `github` | *(none)* | Optional `{ tokenCommand?, reserve? }`: the GitHub identity Portia acts as, and how much of its allowance it keeps back. `tokenCommand` is an argv, run without a shell, that prints a token; Portia gives it as `GH_TOKEN` to every `gh` call and every detached worker it starts. Unset, gh's own login is used. `reserve` defaults to `max(100, 10% of the limit)`. Unknown keys are rejected. See [GitHub identity and rate limit](#github-identity-and-rate-limit). |
 
 ### GitHub keys
 
@@ -257,6 +258,27 @@ A GitHub tracker names issues one of two ways, set by `tracker.keys`:
 ```ts
 tracker: { kind: "github", repo: "my-org/my-app", keys: "title" },
 ```
+
+### GitHub identity and rate limit
+
+Portia reaches GitHub only through `gh`, so by default it spends the gh login's allowance (5,000 calls an hour for a user), shared with everything else on that login. Two things keep a busy run inside it.
+
+**An identity per profile.** `github.tokenCommand` names a command that prints a token, such as a GitHub App installation token, which has an allowance of its own:
+
+```ts
+github: { tokenCommand: ["acme-token", "github", "--repo", "my-app"] },
+```
+
+The command runs without a shell. It prints the bare token, or JSON `{ "token": "…", "expiresAt": "<ISO time>" }`. Portia keeps the token until 5 minutes before `expiresAt`, or for 50 minutes when the command printed no expiry, then runs the command again. Every `gh` call Portia makes, and every detached worker it starts, gets the token as `GH_TOKEN`, so the worker's own `gh` calls and https pushes act as the same identity. A worker gets the token current when it starts and does not refresh it, so a worker still running after the token expires fails on its next GitHub call. A command that fails stops the Portia command that needed it, with a message naming the command and its stderr; the token is never printed. A subagent worker runs under the orchestrator's own environment, so it does not get the token.
+
+**A reserve, then wait for the reset.** Portia reads `gh api rate_limit`, which costs nothing, before its first `gh` call, then every 50 calls and after any call that failed on a rate limit. It always takes the server's figures, since other Portia processes and other clients of the login spend the same allowance. `gh api` on a REST path is counted against the core allowance; `gh pr`, `gh issue` and `gh api graphql` against GraphQL's. When the allowance a call needs is at or below the reserve (`github.reserve`, by default `max(100, 10% of the limit)`), the call waits until GitHub's reset time plus 5 seconds, logging one line with that time, then goes on.
+
+- A read that fails on a rate limit waits for the reset and runs again, up to 3 times, without using the network retries' backoff attempts. When the allowance shows calls left (a secondary rate limit), it waits a minute instead.
+- A write (`gh pr create`, `gh pr merge`, a `gh api` POST) is never run again, but the next GitHub call reads the allowance first and waits for the reset if it is below the reserve.
+- Only Portia's own GitHub calls wait; workers keep running meanwhile.
+- When `rate_limit` cannot be read, calls go ahead as they did before.
+
+This applies to every profile, with or without `github` set.
 
 ---
 
@@ -947,7 +969,7 @@ Run directories are named by key alone, and a GitHub key is `GH-<issue number>`,
 | `JEV_API_KEY` | Bearer token for the optional Jev decision service. |
 | `PORTIA_PG_USER`, `PORTIA_PG_PASSWORD` | Postgres credentials, when a profile reads them (as the example does). |
 
-GitHub access goes through `gh`, so authenticate it with `gh auth login`.
+GitHub access goes through `gh`, so authenticate it with `gh auth login`, or set `github.tokenCommand` in the profile to give Portia an identity of its own (see [GitHub identity and rate limit](#github-identity-and-rate-limit)).
 
 ---
 
