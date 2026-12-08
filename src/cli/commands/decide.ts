@@ -4,6 +4,7 @@ import { parkNeedsPerson } from "../../core/park";
 import { failures, nextAttempt, readRows } from "../../core/runlog";
 import { decide } from "../../decide/decide";
 import { jevFromProfile } from "../../decide/jev";
+import { writeDesignWaiver } from "../../design/waiver";
 import { notifyPark, notifySpec } from "../../notify/park";
 import { isAccountFailure } from "../../worker/usage-limit";
 import { cliContext, loadForCli } from "../context";
@@ -16,6 +17,26 @@ export const decideCommand: Command = async (args, io) => {
 	const parent = flag(args, "--parent")?.toUpperCase();
 	const reason = flag(args, "--reason");
 	const question = flag(args, "--question");
+	if (sub === "design") {
+		if (!key || !parent || !args.includes("--waive") || !reason?.trim())
+			throw new PortiaProblem(
+				'usage: portia decide design <KEY> --parent <PARENT> --waive --reason "<text>"',
+			);
+		const { plan: designPlan, dir: designRunDir } = await loadForCli(parent);
+		const designChild = designPlan.children.find((x) => x.key === key);
+		if (!designChild)
+			throw new PortiaProblem(`${key} is not a child of ${parent}`);
+		if (!designChild.design)
+			throw new PortiaProblem(`${key} has no design line to waive`);
+		io.out(
+			JSON.stringify({
+				child: key,
+				design: "waived",
+				...writeDesignWaiver(designRunDir, key, reason),
+			}),
+		);
+		return EXIT.OK;
+	}
 	if (
 		!key ||
 		!parent ||
@@ -23,7 +44,7 @@ export const decideCommand: Command = async (args, io) => {
 		(sub === "failure" ? !reason : !question)
 	)
 		throw new PortiaProblem(
-			'usage: portia decide failure <KEY> --parent <PARENT> --reason "<text>" | portia decide park <KEY> --parent <PARENT> --question "<text>"',
+			'usage: portia decide failure <KEY> --parent <PARENT> --reason "<text>" | portia decide park <KEY> --parent <PARENT> --question "<text>" | portia decide design <KEY> --parent <PARENT> --waive --reason "<text>"',
 		);
 	const { plan, dir } = await loadForCli(parent);
 	const c = plan.children.find((x) => x.key === key);

@@ -643,6 +643,7 @@ Every command runs from the target repository's root.
 | `portia design load-canvas <KEY> --parent <PARENT> --html <f> --frame <n> --width <w>` | Load a design frame from a Claude canvas artifact. |
 | `portia design ingest <KEY> --parent <PARENT> --frame <n> --png <f> --values <f>` | Load a design frame from a Figma screenshot plus element values. |
 | `portia design check <KEY> --parent <PARENT>` | Compare the child's rendered route against its design frames. |
+| `portia decide design <KEY> --parent <PARENT> --waive --reason "<text>"` | Waive the child's design check: a person's call, recorded with the reason, for a check that cannot run. See [Design checks](#design-checks). |
 | `portia ledger <KEY> [--print]` | Rewrite the ledger region of the epic PR body (or print it). |
 | `portia epic <PARENT>` | Run the epic gate and mark the epic PR ready for review. |
 | `portia init [--yes [--answers <file>]] [--force]` | Interview the person and write a profile at the repository's root; `--yes` takes the detected defaults, overlaid with a JSON file of answers, and refuses when the tracker is ambiguous and the answers name none. Check commands come from `package.json`, a `Makefile`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `Package.swift` or an Xcode project. With no CI config it writes `directLand`. |
@@ -893,6 +894,8 @@ Every verdict is a `review` row in the run log (base, head, exit code and findin
 ## Design checks
 
 When a child's plan block has a `design:` line, its frames are loaded once before its wave — from Figma (`design ingest`, a PNG plus per-element values) or from a Claude canvas artifact (`design load-canvas`). In the exit gate, Portia renders the child's route as the named persona with headless Chromium and compares it pixel-wise and element-wise against each frame. A mismatch ratio under `design.pass` passes, over `design.fail` fails, and anything between is `warn` (UNCERTAIN), which does not block.
+
+When the check cannot run for a reason outside the child (a route no persona can open in this run, say), a person can waive it with `portia decide design <KEY> --parent <PARENT> --waive --reason "<text>"`. The waiver is written to the child's design directory (`runs/<PARENT>/design/<KEY>/waiver.json`) with the reason and the time, and from then on the design check passes without rendering anything and says `design check waived by person on <time> (never a PASS): <reason>`. It holds for every later attempt and land of that child until the file is removed. A waiver with no reason, or not made by a person, is ignored.
 
 ---
 
