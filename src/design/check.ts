@@ -19,6 +19,7 @@ import { parseDesignRef } from "./ref";
 import { generateSpec } from "./spec";
 import { designDir, listFrames } from "./store";
 import { aggregate } from "./verdict";
+import { readDesignWaiver } from "./waiver";
 
 export interface DesignCtx {
 	exec: Exec;
@@ -36,6 +37,12 @@ export async function designCheck(
 	ctx: DesignCtx,
 ): Promise<{ ok: boolean; tail: string }> {
 	if (isDryRun()) return { ok: true, tail: "dry run: design check not run" };
+	const waiver = readDesignWaiver(ctx.dir, c.key);
+	if (waiver)
+		return {
+			ok: true,
+			tail: `design check waived by person on ${waiver.at} (never a PASS): ${waiver.reason}`,
+		};
 	const ref = parseDesignRef(c.design ?? "");
 	const frames = listFrames(ctx.dir, c.key).filter((f) =>
 		ref.frames.includes(f.name),

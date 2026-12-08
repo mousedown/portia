@@ -74,6 +74,11 @@ const touchesGlobs = (c: ChildPlan, globs: string[]): boolean => {
 	);
 };
 
+/** Whether a spawn failed because the command is not installed (Bun and Node word it differently). */
+const missingExecutable = (e: unknown): boolean =>
+	(e as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ||
+	/Executable not found/.test(String((e as Error | undefined)?.message));
+
 /** The profile's services this child's touches call for. */
 export const servicesFor = (c: ChildPlan, p: Profile): ServiceSpec[] =>
 	p.services.filter((s) => touchesGlobs(c, s.whenTouches));
@@ -476,7 +481,11 @@ export async function envDown(
 				]
 			: []),
 		...p.services.map((svc) =>
-			exec("docker", ["rm", "-f", container(svc.name, key)]),
+			exec("docker", ["rm", "-f", container(svc.name, key)]).catch(
+				(e: unknown) => {
+					if (!missingExecutable(e)) throw e;
+				},
+			),
 		),
 	]);
 	// By owner, so ports a provision took before it died go too, recorded or not.

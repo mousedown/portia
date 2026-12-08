@@ -314,6 +314,40 @@ describe("envDown", () => {
 	});
 });
 
+describe("envDown without docker", () => {
+	it("still drops the database and the worktree when docker is not installed", async () => {
+		const { dir, repoRoot, profile } = setup();
+		const { exec: inner, calls, line } = fakeExec();
+		const exec: typeof inner = async (cmd, args, opts) => {
+			if (cmd === "docker") {
+				await inner(cmd, args, opts);
+				throw new Error('Executable not found in $PATH: "docker"');
+			}
+			return inner(cmd, args, opts);
+		};
+		await envDown("ACME-2", "ACME-0", { exec, profile, repoRoot, dir });
+		const lines = calls.map(line);
+		expect(lines).toContain(
+			"dropdb -h localhost -p 5432 -U postgres --if-exists portia_acme_2",
+		);
+		expect(lines.some((l) => l.startsWith("git worktree remove --force"))).toBe(
+			true,
+		);
+	});
+	it("still fails on any other docker error", async () => {
+		const { dir, repoRoot, profile } = setup();
+		const { exec: inner } = fakeExec();
+		const exec: typeof inner = async (cmd, args, opts) => {
+			if (cmd === "docker")
+				throw new Error("Cannot connect to the Docker daemon");
+			return inner(cmd, args, opts);
+		};
+		await expect(
+			envDown("ACME-2", "ACME-0", { exec, profile, repoRoot, dir }),
+		).rejects.toThrow("Cannot connect to the Docker daemon");
+	});
+});
+
 describe("envDown state", () => {
 	it("deletes the env state file after releasing ports", async () => {
 		const { dir, repoRoot, profile } = setup();
