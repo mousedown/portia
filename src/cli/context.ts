@@ -1,6 +1,7 @@
 import { loadProfileFile, type Profile } from "../core/config";
 import { must, realExec } from "../core/exec";
 import { PortiaProblem } from "../core/exit";
+import { useGithub } from "../core/github";
 import { writePlanSnapshot } from "../core/plan-snapshot";
 import {
 	locateProfile,
@@ -140,6 +141,7 @@ export async function cliContext(): Promise<CliContext> {
 	const profileFile = locateProfile(repoRoot, { repoName });
 	const profile = await loadProfileFile(profileFile.file);
 	setRunOwner(profile);
+	useGithub(profile.github);
 	let tracker: Tracker | undefined;
 	return {
 		repoRoot,

@@ -7,6 +7,7 @@ import { childBranch, integrationBranch } from "../core/branches";
 import type { Profile } from "../core/config";
 import { type Exec, isDryRun, must } from "../core/exec";
 import { PortiaProblem } from "../core/exit";
+import { workerGithubToken } from "../core/github";
 import { appendRow } from "../core/runlog";
 import { deriveStates, scheduleOf } from "../core/state";
 import type { ParentPlan, RunRow } from "../core/types";
@@ -175,6 +176,7 @@ export async function amendStart(
 		workers: p.workers,
 		denyRules: p.denyRules,
 		account,
+		githubToken: await workerGithubToken(),
 	});
 	appendRow(ctx.dir, {
 		child: key,

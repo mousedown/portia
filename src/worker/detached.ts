@@ -327,6 +327,8 @@ export function startWorker(
 		workers: Profile["workers"];
 		denyRules: string[];
 		account?: Account;
+		/** The profile's GitHub token, given to the worker as GH_TOKEN. */
+		githubToken?: string;
 	},
 	p: Procs = procs,
 	now = Date.now,
@@ -368,6 +370,7 @@ export function startWorker(
 						? { CLAUDE_CONFIG_DIR: undefined }
 						: {}),
 				...(o.account?.configDir ? {} : tokenFromFile()),
+				...(o.githubToken ? { GH_TOKEN: o.githubToken } : {}),
 			},
 		},
 	);

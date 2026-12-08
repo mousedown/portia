@@ -335,4 +335,14 @@ export default {
 			"terminal-notifier -title 'Portia {parent}' -message '{child}: {question}'",
 		remindMin: 30,
 	},
+	// optional: the GitHub identity Portia and its workers use. `tokenCommand` is run without
+	// a shell and prints a token, bare or as { "token", "expiresAt" }; it goes to every gh
+	// call and every detached worker as GH_TOKEN, and is fetched again 5 minutes before
+	// `expiresAt` or after 50 minutes. Absent, gh's own login is used. `reserve` (default
+	// max(100, 10% of the limit)) is how many calls are kept back: below it, a GitHub call
+	// waits for the reset instead of failing.
+	github: {
+		tokenCommand: ["acme-token", "github", "--repo", "acme-shop"],
+		reserve: 500,
+	},
 };

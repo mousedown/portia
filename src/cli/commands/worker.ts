@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { accountsOf, pickAccount } from "../../core/accounts";
 import { type Exec, isDryRun, realExec } from "../../core/exec";
 import { EXIT, PortiaProblem } from "../../core/exit";
+import { workerGithubToken } from "../../core/github";
 import { runDir } from "../../core/rundir";
 import { readRows } from "../../core/runlog";
 import { deriveStates } from "../../core/state";
@@ -160,6 +161,7 @@ export const workerCommand: Command = async (args, io) => {
 			workers: profile.workers,
 			denyRules: profile.denyRules,
 			account,
+			githubToken: await workerGithubToken(),
 		});
 		io.out(
 			JSON.stringify({
