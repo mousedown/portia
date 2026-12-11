@@ -19,3 +19,31 @@ export function buildLabel(
 	const commit = git.status === 0 ? git.stdout.trim() : "";
 	return commit ? `${version} ${commit}` : version;
 }
+
+export interface BuildInfo {
+	version: string;
+	/** The full commit hash, or null when this is not a git checkout. */
+	commit: string | null;
+	/** True when HEAD carries the tag `v<version>`, so this is a published release. */
+	release: boolean;
+}
+
+/** The version, commit and whether this is a release, for tools that compare installs. */
+export function buildInfo(
+	root = join(dirname(fileURLToPath(import.meta.url)), "../.."),
+): BuildInfo {
+	const git = (...args: string[]) => {
+		const r = spawnSync("git", ["-C", root, ...args], {
+			encoding: "utf8",
+			timeout: 2000,
+		});
+		return r.status === 0 ? r.stdout.trim() : "";
+	};
+	const commit = git("rev-parse", "HEAD") || null;
+	const tags = commit ? git("tag", "--points-at", "HEAD").split("\n") : [];
+	return {
+		version: pkg.version,
+		commit,
+		release: tags.includes(`v${pkg.version}`),
+	};
+}
