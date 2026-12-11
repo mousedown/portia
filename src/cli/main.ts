@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pkg from "../../package.json" with { type: "json" };
+import { buildInfo } from "../core/build";
 import { EXIT } from "../core/exit";
 import { profilesHome } from "../core/profile-file";
 import { portiaHome } from "../core/rundir";
@@ -82,8 +83,9 @@ export const commands: Record<string, Command> = {
 	verify: verifyCommand,
 	view: viewCommand,
 	worker: workerCommand,
-	version: async (_args, io) => {
-		io.out(`portia ${pkg.version}`);
+	version: async (args, io) => {
+		if (args.includes("--json")) io.out(JSON.stringify(buildInfo()));
+		else io.out(`portia ${pkg.version}`);
 		return EXIT.OK;
 	},
 };
