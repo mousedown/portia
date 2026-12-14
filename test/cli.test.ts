@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import pkg from "../package.json" with { type: "json" };
 import { commands, runCli } from "../src/cli/main";
 import { EXIT } from "../src/core/exit";
 
@@ -40,5 +41,13 @@ describe("runCli", () => {
 		const c = capture();
 		expect(await runCli(["version"], c.io)).toBe(EXIT.OK);
 		expect(c.out[0]).toMatch(/^portia \d+\.\d+\.\d+$/);
+	});
+	it("gives the version, commit and release flag as JSON for version --json", async () => {
+		const c = capture();
+		expect(await runCli(["version", "--json"], c.io)).toBe(EXIT.OK);
+		const info = JSON.parse(c.out.join(""));
+		expect(info.version).toBe(pkg.version);
+		expect(info.commit).toMatch(/^[0-9a-f]{40}$/);
+		expect(typeof info.release).toBe("boolean");
 	});
 });

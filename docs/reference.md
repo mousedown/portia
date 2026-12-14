@@ -650,6 +650,7 @@ Every command runs from the target repository's root.
 | `portia init --detect` | Print the detected defaults, the tracker signal, the check candidates and the two profile paths as JSON; writes nothing. |
 | `portia view [RUN [CHILD]] [--plain\|--json\|--frame]` | Read-only: browse every run, one run or one child, live. Plain tables when piped. See [Watching runs](#watching-runs-portia-view). |
 | `portia version` | Print the version. |
+| `portia version --json` | Print `{"version", "commit", "release"}`: the version, the full commit (null outside a git checkout), and whether HEAD carries the tag `v<version>`, so it is a published release. |
 
 ---
 
@@ -1005,7 +1006,15 @@ The test suite includes an end-to-end run ([`test/e2e/fixture.test.ts`](../test/
 
 - [`ci.yml`](../.github/workflows/ci.yml) runs typecheck, lint and tests on every pull request and push to `main`, and the one-line install from an empty home on Linux and macOS.
 - [`security.yml`](../.github/workflows/security.yml) scans the history for secrets, audits the workflows, and on a public repository runs CodeQL and dependency review.
-- [`release.yml`](../.github/workflows/release.yml) runs on a `v*` tag: it checks the tag against every declared version, runs the whole suite, publishes to npm with provenance from the `npm` environment, and writes the GitHub release.
+- [`release.yml`](../.github/workflows/release.yml) runs on a `v*` tag: it checks the tag against every declared version, runs the whole suite, publishes to npm with provenance from the `npm` environment, and writes the GitHub release with the notes in `release-notes/<tag>.md`.
+
+**When to release**
+
+Make a release when something a user would notice has landed on `main`: a fix, a new command or option, or a change to how a run behaves. Don't release for dependency bumps, docs or tests alone. Each release gets its own version: raise the patch for fixes, the minor for anything new or changed (while Portia is below 1.0, a change that breaks a profile or a command is a minor too). To release:
+
+1. Set the new version in `package.json`, `plugin/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`; `release.yml` refuses a tag that disagrees with any of them.
+2. Write `release-notes/v<version>.md`: what changed, in plain words, for someone who uses Portia rather than works on it.
+3. Merge that to `main`, then tag the merge commit `v<version>` and push the tag. The install script picks the newest `v*` tag by default, and `portia version --json` reports `"release": true` on it.
 - [`e2e-live.yml`](../.github/workflows/e2e-live.yml) runs the same end-to-end test nightly against the real `mousedown/portia-fixture` repository. It needs a `FIXTURE_TOKEN` secret (a fine-grained PAT scoped to that repository) and skips without it. It cleans up the branches, PRs, labels and comments it creates.
 
 `scripts/record-fixtures.ts` re-records the Jira and GitHub API fixtures in `test/fixtures/`.
