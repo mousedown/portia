@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChildReviewSpec, Profile } from "../core/config";
 import { type Exec, type ExecResult, must } from "../core/exec";
@@ -99,6 +99,87 @@ export function verdictOf(r: ExecResult): ReviewVerdict {
 		...(r.timedOut ? { timedOut: true } : {}),
 		findings: (parseFindings(r.stdout) ?? []).slice(0, MAX_FINDINGS),
 		tail: tail(`${r.stdout}\n${r.stderr}`),
+	};
+}
+
+/** How many lines apart two findings in one file may be and still be the same finding. */
+const LINE_WINDOW = 10;
+
+/**
+ * Whether two findings are the same: keyed by file and a line window, never by their
+ * words, which a reviewer rewords from run to run. A finding with no file matches nothing;
+ * one with no line matches its whole file.
+ */
+export function sameFinding(
+	a: Pick<ReviewFinding, "file" | "line">,
+	b: Pick<ReviewFinding, "file" | "line">,
+): boolean {
+	if (!a.file || a.file !== b.file) return false;
+	if (a.line === undefined || b.line === undefined) return true;
+	return Math.abs(a.line - b.line) <= LINE_WINDOW;
+}
+
+/** A person's word that a finding at `file` (near `line`) does not block the child's land. */
+export interface ReviewWaiver {
+	by: "person";
+	file: string;
+	line?: number;
+	reason: string;
+	at: string;
+}
+
+const waiverFile = (dir: string, child: string) =>
+	join(dir, `review-${child}.waivers.json`);
+
+export function readReviewWaivers(dir: string, child: string): ReviewWaiver[] {
+	const file = waiverFile(dir, child);
+	if (!existsSync(file)) return [];
+	const all = JSON.parse(readFileSync(file, "utf8")) as unknown;
+	return (Array.isArray(all) ? all : []).filter(
+		(w): w is ReviewWaiver =>
+			w?.by === "person" &&
+			typeof w.file === "string" &&
+			w.file !== "" &&
+			typeof w.reason === "string" &&
+			w.reason.trim() !== "" &&
+			(w.line === undefined || Number.isInteger(w.line)),
+	);
+}
+
+export function writeReviewWaiver(
+	dir: string,
+	child: string,
+	w: { file: string; line?: number; reason: string },
+	at: Date = new Date(),
+): ReviewWaiver {
+	const waiver: ReviewWaiver = {
+		by: "person",
+		file: w.file,
+		...(w.line !== undefined ? { line: w.line } : {}),
+		reason: w.reason.trim(),
+		at: at.toISOString(),
+	};
+	writeFileSync(
+		waiverFile(dir, child),
+		`${JSON.stringify([...readReviewWaivers(dir, child), waiver], null, "\t")}\n`,
+	);
+	return waiver;
+}
+
+/** The verdict with the waived findings taken out: clean once every finding it listed is waived. */
+export function applyWaivers(
+	v: ReviewVerdict,
+	waivers: ReviewWaiver[],
+): ReviewVerdict {
+	if (!waivers.length || !v.findings.length) return v;
+	const kept = v.findings.filter(
+		(f) => !waivers.some((w) => sameFinding(f, w)),
+	);
+	if (kept.length === v.findings.length) return v;
+	return {
+		...v,
+		status: v.status === "findings" && !kept.length ? "clean" : v.status,
+		findings: kept,
 	};
 }
 
@@ -230,9 +311,45 @@ export function failedReviewAt(
 	return last && last.status !== "clean" ? last : undefined;
 }
 
+/** The review rows of `child` that hold a verdict: an error decided nothing, so it is never reused. */
+const verdictRows = (dir: string, child: string) =>
+	readRows(dir).rows.filter(
+		(r) =>
+			r.child === child &&
+			r.stage === "review" &&
+			typeof r.data?.head === "string" &&
+			(r.status === "clean" || r.status === "findings"),
+	);
+
+/** The verdict a row recorded, before any waiver: `verdict` holds it once waivers changed the row's status. */
+function recordedVerdict(r: RunRow): ReviewVerdict | undefined {
+	const findings = Array.isArray(r.data?.findings)
+		? (r.data.findings as unknown[])
+				.map(finding)
+				.filter((f): f is ReviewFinding => f !== undefined)
+		: [];
+	const status = (r.data?.verdict ?? r.status) as ReviewStatus;
+	// Findings the reviewer printed no list of have no key to waive or match: review again.
+	if (status === "findings" && !findings.length) return undefined;
+	return {
+		status,
+		exit:
+			typeof r.data?.exit === "number"
+				? r.data.exit
+				: status === "clean"
+					? 0
+					: 1,
+		findings,
+		tail: "",
+	};
+}
+
 /**
  * Runs the profile's child review in the child's worktree against `base..head`, the
- * head that passed the exit gate, and records the verdict in the run log.
+ * head that passed the exit gate, and records the verdict in the run log. A head already
+ * reviewed reuses its verdict; a head that descends from the last reviewed one is judged
+ * on the commits since it (`PORTIA_DIFF`, `PORTIA_SINCE_SHA`), with the whole `base..head`
+ * diff as context (`PORTIA_FULL_DIFF`). The person's waivers apply to either.
  */
 export async function reviewChild(ctx: {
 	exec: Exec;
@@ -246,13 +363,49 @@ export async function reviewChild(ctx: {
 	head: string;
 }): Promise<ReviewVerdict> {
 	const { exec, env } = ctx;
+	const waivers = readReviewWaivers(ctx.dir, ctx.child);
+	const rows = verdictRows(ctx.dir, ctx.child);
+	const record = (raw: ReviewVerdict, extra: Record<string, unknown>) => {
+		const v = applyWaivers(raw, waivers);
+		appendRow(ctx.dir, {
+			child: ctx.child,
+			attempt: dispatchedAttempt(ctx.dir, ctx.child),
+			stage: "review",
+			status: v.status,
+			data: {
+				base: ctx.base,
+				head: ctx.head,
+				exit: raw.exit,
+				...(raw.timedOut ? { timedOut: true } : {}),
+				findings: raw.findings,
+				...(v.status !== raw.status ? { verdict: raw.status } : {}),
+				...(v.findings.length < raw.findings.length
+					? { waived: raw.findings.length - v.findings.length }
+					: {}),
+				...extra,
+			},
+		});
+		return v;
+	};
+	const atHead = rows.filter((r) => r.data?.head === ctx.head).at(-1);
+	const earlier = atHead && recordedVerdict(atHead);
+	if (earlier) return record(earlier, { reused: true });
+	const last = rows.at(-1)?.data?.head as string | undefined;
+	const since =
+		last &&
+		(
+			await exec("git", ["merge-base", "--is-ancestor", last, ctx.head], {
+				cwd: env.worktree,
+			})
+		).code === 0
+			? last
+			: undefined;
+	const diffOf = (from: string) =>
+		must(exec, "git", ["diff", `${from}..${ctx.head}`], { cwd: env.worktree });
 	const diff = join(ctx.dir, `review-${ctx.child}.diff`);
-	writeFileSync(
-		diff,
-		await must(exec, "git", ["diff", `${ctx.base}..${ctx.head}`], {
-			cwd: env.worktree,
-		}),
-	);
+	writeFileSync(diff, await diffOf(since ?? ctx.base));
+	const fullDiff = join(ctx.dir, `review-${ctx.child}.full.diff`);
+	if (since) writeFileSync(fullDiff, await diffOf(ctx.base));
 	const input = planInput(ctx.dir, ctx.child);
 	const planFile = join(ctx.dir, `review-${ctx.child}.plan.json`);
 	if (input.block) writeFileSync(planFile, input.block);
@@ -266,6 +419,8 @@ export async function reviewChild(ctx: {
 			PORTIA_BASE_SHA: ctx.base,
 			PORTIA_HEAD_SHA: ctx.head,
 			PORTIA_DIFF: diff,
+			PORTIA_FULL_DIFF: since ? fullDiff : "",
+			PORTIA_SINCE_SHA: since ?? "",
 			PORTIA_CHILD: ctx.child,
 			PORTIA_PARENT: ctx.parent,
 			PORTIA_WORKTREE: env.worktree,
@@ -279,19 +434,5 @@ export async function reviewChild(ctx: {
 		// Room for a whole-output findings object; the last line is kept either way.
 		keepTail: 1024 * 1024,
 	});
-	const v = verdictOf(r);
-	appendRow(ctx.dir, {
-		child: ctx.child,
-		attempt: dispatchedAttempt(ctx.dir, ctx.child),
-		stage: "review",
-		status: v.status,
-		data: {
-			base: ctx.base,
-			head: ctx.head,
-			exit: v.exit,
-			...(v.timedOut ? { timedOut: true } : {}),
-			findings: v.findings,
-		},
-	});
-	return v;
+	return record(verdictOf(r), since ? { since } : {});
 }
