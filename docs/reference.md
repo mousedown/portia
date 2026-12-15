@@ -867,7 +867,9 @@ With `review.child` in the profile, `portia land` reviews each child after its e
 | --- | --- |
 | `PORTIA_BASE_SHA` | The integration branch's head the child was rebased onto. |
 | `PORTIA_HEAD_SHA` | The child's gated head. |
-| `PORTIA_DIFF` | A file holding `git diff <base>..<head>`. |
+| `PORTIA_DIFF` | A file holding `git diff <base>..<head>`, or `git diff <since>..<head>` when `PORTIA_SINCE_SHA` is set: the commits to judge. |
+| `PORTIA_SINCE_SHA` | The child's last reviewed head when the head descends from it, else empty. |
+| `PORTIA_FULL_DIFF` | With `PORTIA_SINCE_SHA`, a file holding the whole `git diff <base>..<head>` as context; else empty. |
 | `PORTIA_CHILD` / `PORTIA_PARENT` | The child and parent keys. |
 | `PORTIA_WORKTREE` | The child's worktree. |
 
@@ -885,6 +887,8 @@ Each finding needs a `message` (or `title`, `body` or `summary`); `severity` (or
 | findings, `onFindings: "fail"` | fails with each finding in its reason. | `portia decide failure`; a retry's brief shows the findings under "Previous attempt". |
 | findings, `onFindings: "park"` | parks with the findings. | A person decides; a redispatched worker's brief shows the findings under "Previous attempt". |
 | error | parks with the command's output. | A person fixes the review command, then `portia land` again; no redispatch. |
+
+A head already reviewed is not reviewed again: a later `portia land` at the same head reuses its verdict (a clean one, or findings that listed what they found). A child's first review reads the whole diff; after new commits on top of the last reviewed head, the review judges only those commits. A rebase that rewrites the reviewed head reads the whole diff again. Findings are matched by file and a window of 10 lines, never by their words. A waiver in `review-<child>.waivers.json` in the run directory (`[{"by":"person","file":"src/a.ts","line":40,"reason":"…","at":"…"}]`, `line` optional to cover the whole file) takes every matching finding out of the verdict, fresh or reused; a verdict whose findings are all waived is clean.
 
 A blocked land's JSON carries `"review": "findings"` or `"review": "error"`, and its reason is capped at about 2,000 characters (`(+N more)` counts findings left out). A timed review that is still running when Portia exits or is interrupted is killed with it. A dry run skips the review.
 

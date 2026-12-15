@@ -3,14 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { testProfile } from "../../src/core/config";
-import type { ExecResult } from "../../src/core/exec";
+import type { Exec, ExecResult } from "../../src/core/exec";
 import { writePlanSnapshot } from "../../src/core/plan-snapshot";
 import { appendRow, readRows } from "../../src/core/runlog";
 import {
 	parseFindings,
 	reviewChild,
 	reviewOutcome,
+	sameFinding,
 	verdictOf,
+	writeReviewWaiver,
 } from "../../src/gate/review";
 import { fakeExec } from "../helpers/fake-exec";
 import { child, parent, spine } from "../helpers/plan";
@@ -291,5 +293,166 @@ describe("reviewChild", () => {
 		const block = readFileSync(sent.PORTIA_PLAN as string, "utf8");
 		expect(block).toContain('"ACME-2"');
 		expect(JSON.stringify(sent) + block).not.toMatch(/WORKER-/);
+	});
+});
+
+describe("reviewChild across lands", () => {
+	const base = "b".repeat(40);
+	const h1 = "1".repeat(40);
+	const h2 = "2".repeat(40);
+	const ctx = (dir: string, exec: Exec, head: string) => ({
+		exec,
+		profile: testProfile(),
+		spec,
+		dir,
+		env,
+		child: "ACME-2",
+		parent: "ACME-0",
+		base,
+		head,
+	});
+	const found = (findings: unknown[]) => ({
+		code: 1,
+		stdout: JSON.stringify({ findings }),
+	});
+
+	it("reuses the verdict at an unchanged head instead of reviewing again, with waivers applied", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "portia-review-"));
+		const first = fakeExec((c) =>
+			c.cmd === "git"
+				? { stdout: "diff" }
+				: found([
+						{
+							severity: "P2",
+							message: "uses a global",
+							file: "src/a.ts",
+							line: 40,
+						},
+					]),
+		);
+		expect((await reviewChild(ctx(dir, first.exec, h1))).status).toBe(
+			"findings",
+		);
+		const again = fakeExec((c) =>
+			c.cmd === "git"
+				? { stdout: "diff" }
+				: found([{ severity: "P1", message: "a new P1", file: "src/b.ts" }]),
+		);
+		const reused = await reviewChild(ctx(dir, again.exec, h1));
+		expect(again.calls.some((c) => c.cmd === "sh")).toBe(false);
+		expect(reused.findings).toEqual([
+			{ severity: "P2", message: "uses a global", file: "src/a.ts", line: 40 },
+		]);
+		expect(readRows(dir).rows.at(-1)?.data).toMatchObject({
+			head: h1,
+			reused: true,
+		});
+		writeReviewWaiver(dir, "ACME-2", {
+			file: "src/a.ts",
+			line: 40,
+			reason: "a deliberate design choice",
+		});
+		const waived = await reviewChild(ctx(dir, again.exec, h1));
+		expect(again.calls.some((c) => c.cmd === "sh")).toBe(false);
+		expect(waived.status).toBe("clean");
+		expect(waived.findings).toEqual([]);
+		expect(reviewOutcome(waived, spec, h1)).toBeUndefined();
+	});
+
+	it("judges only the commits since the last reviewed head, with the full diff as context", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "portia-review-"));
+		const first = fakeExec((c) =>
+			c.cmd === "git" ? { stdout: "full-1" } : found([{ message: "m" }]),
+		);
+		await reviewChild(ctx(dir, first.exec, h1));
+		expect(first.calls.find((c) => c.cmd === "sh")?.env).toMatchObject({
+			PORTIA_FULL_DIFF: "",
+			PORTIA_SINCE_SHA: "",
+		});
+		const { exec, calls } = fakeExec((c) => {
+			if (c.cmd !== "git") return { code: 0, stdout: "" };
+			if (c.args[0] === "merge-base") return { code: 0 };
+			return { stdout: c.args[1] === `${h1}..${h2}` ? "since" : "full" };
+		});
+		await reviewChild(ctx(dir, exec, h2));
+		const sent = calls.find((c) => c.cmd === "sh")?.env ?? {};
+		expect(readFileSync(sent.PORTIA_DIFF as string, "utf8")).toBe("since");
+		expect(readFileSync(sent.PORTIA_FULL_DIFF as string, "utf8")).toBe("full");
+		expect(sent.PORTIA_SINCE_SHA).toBe(h1);
+		expect(sent.PORTIA_BASE_SHA).toBe(base);
+	});
+
+	it("reads the whole diff again when the last reviewed head is not an ancestor, as after a rebase", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "portia-review-"));
+		await reviewChild(
+			ctx(
+				dir,
+				fakeExec((c) => (c.cmd === "git" ? {} : found([{ message: "m" }])))
+					.exec,
+				h1,
+			),
+		);
+		const { exec, calls } = fakeExec((c) =>
+			c.cmd === "git" && c.args[0] === "merge-base"
+				? { code: 1 }
+				: c.cmd === "git"
+					? { stdout: "full" }
+					: { code: 0 },
+		);
+		await reviewChild(ctx(dir, exec, h2));
+		const sent = calls.find((c) => c.cmd === "sh")?.env ?? {};
+		expect(readFileSync(sent.PORTIA_DIFF as string, "utf8")).toBe("full");
+		expect(sent.PORTIA_SINCE_SHA).toBe("");
+	});
+
+	it("matches a waiver to a reworded finding in the same file and line window, and to nothing else", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "portia-review-"));
+		writeReviewWaiver(dir, "ACME-2", {
+			file: "src/a.ts",
+			line: 40,
+			reason: "a deliberate design choice",
+		});
+		const { exec } = fakeExec((c) =>
+			c.cmd === "git"
+				? {}
+				: found([
+						{
+							severity: "P1",
+							message: "reworded: a global leaks",
+							file: "src/a.ts",
+							line: 44,
+						},
+						{
+							severity: "P1",
+							message: "far away",
+							file: "src/a.ts",
+							line: 200,
+						},
+						{
+							severity: "P1",
+							message: "other file",
+							file: "src/b.ts",
+							line: 40,
+						},
+					]),
+		);
+		const v = await reviewChild(ctx(dir, exec, h1));
+		expect(v.status).toBe("findings");
+		expect(v.findings.map((f) => f.message)).toEqual([
+			"far away",
+			"other file",
+		]);
+		expect(
+			sameFinding(
+				{ file: "src/a.ts", line: 10 },
+				{ file: "src/a.ts", line: 14 },
+			),
+		).toBe(true);
+		expect(
+			sameFinding(
+				{ file: "src/a.ts", line: 10 },
+				{ file: "src/b.ts", line: 10 },
+			),
+		).toBe(false);
 	});
 });
