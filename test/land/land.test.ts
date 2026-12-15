@@ -1046,6 +1046,67 @@ it("findings fail the land unmerged, and the retry's brief carries them", async 
 	expect(brief).toContain("- [high] b.txt:1 unchecked input");
 });
 
+/** A reviewer that answers differently every run: a new P1 each time, with each run's diff kept. */
+const fickleReview = (root: string) => {
+	const runs = join(root, "review-runs");
+	const diffOf = (n: number) =>
+		readFileSync(join(root, `reviewed-${n}.diff`), "utf8");
+	const ran = () => readFileSync(runs, "utf8").trim().split("\n").length;
+	return {
+		ran,
+		diffOf,
+		review: review(
+			`echo run >> ${runs}; n=$(($(wc -l < ${runs}))); cp "$PORTIA_DIFF" ${root}/reviewed-$n.diff; echo "{\\"findings\\":[{\\"severity\\":\\"P1\\",\\"message\\":\\"new finding $n\\",\\"file\\":\\"b.txt\\",\\"line\\":$((n * 100))}]}"; exit 1`,
+		),
+	};
+};
+
+it("landing again at an unchanged head never asks the reviewer again, and a waiver lands the child (PORTIA-75)", async () => {
+	const s = await setup();
+	const fickle = fickleReview(s.root);
+	s.ctx.profile.review = fickle.review;
+	await childWithCommit(s);
+	const first = await land("ACME-2", s.ctx);
+	expect(first).toMatchObject({
+		status: "failed",
+		review: "findings",
+		reason: expect.stringContaining("b.txt:100 new finding 1"),
+	});
+	expect(await land("ACME-2", s.ctx)).toEqual(first);
+	expect(fickle.ran()).toBe(1);
+	// The file as docs/reference.md gives it, a few lines off the finding.
+	writeFileSync(
+		join(s.dir, "review-ACME-2.waivers.json"),
+		JSON.stringify([
+			{
+				by: "person",
+				file: "b.txt",
+				line: 96,
+				reason: "a deliberate design choice",
+				at: "2026-12-15T00:00:00.000Z",
+			},
+		]),
+	);
+	expect((await land("ACME-2", s.ctx)).status).toBe("landed");
+	expect(fickle.ran()).toBe(1);
+});
+
+it("landing again after a fix commit has only that commit reviewed, not the commits already judged (PORTIA-75)", async () => {
+	const s = await setup();
+	const fickle = fickleReview(s.root);
+	s.ctx.profile.review = fickle.review;
+	await childWithCommit(s);
+	await land("ACME-2", s.ctx);
+	expect(fickle.diffOf(1)).toContain("b.txt");
+	writeFileSync(join(s.wt, "fix.txt"), "fix\n");
+	await s.g(s.wt, "add", ".");
+	await s.g(s.wt, "commit", "-m", "fix round");
+	await land("ACME-2", s.ctx);
+	expect(fickle.ran()).toBe(2);
+	expect(fickle.diffOf(2)).toContain("fix.txt");
+	expect(fickle.diffOf(2)).not.toContain("b.txt");
+});
+
 it("findings park the child when the profile says onFindings: park", async () => {
 	const s = await setup();
 	s.ctx.profile.review = review("echo risky; exit 1", { onFindings: "park" });
