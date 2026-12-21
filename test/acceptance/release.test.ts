@@ -30,7 +30,7 @@ const portia = (checkout: string, ...args: string[]) => {
 /** A fresh clone of this checkout's HEAD, as the install script makes one. */
 const cloneHead = () => {
 	const dir = join(mkdtempSync(join(tmpdir(), "portia-release-")), "portia");
-	execFileSync("git", ["clone", "--quiet", "--no-local", ROOT, dir]);
+	execFileSync("git", ["clone", "--quiet", "--no-local", "--no-tags", ROOT, dir]);
 	execFileSync("git", [
 		"-C",
 		dir,
