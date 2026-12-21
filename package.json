@@ -1,6 +1,6 @@
 {
 	"name": "@mousedown/portia",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Hand Claude Code an epic, get back one reviewed pull request.",
 	"license": "Apache-2.0",
 	"author": "Chris Anthony",

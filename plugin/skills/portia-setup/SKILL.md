@@ -9,9 +9,9 @@ You interview the person and write a Portia profile for the repository this sess
 
 ## 1. Install if needed
 
-Run `portia version`. If the command is not found, ask the person once whether to install the Portia CLI. If they agree, follow step 2 of [Install](https://github.com/mousedown/portia#install) in Portia's README, which installs the CLI with `--no-skills`: this skill is already installed, so the skills are too.
+Run `portia version`. If the command is not found, stop. Tell the person that the Portia CLI is not installed and that they install it themselves, following step 2 of [Install](https://github.com/mousedown/portia#install) in Portia's README, then run `/portia-setup` again. Do not run the installer, download anything or change their PATH for them.
 
-The installer installs Bun too if it is missing. If `~/.bun/bin` is not on PATH afterwards, call the CLI as `~/.bun/bin/portia` for the rest of this skill.
+If the CLI was installed but `~/.bun/bin` is not on PATH, call it as `~/.bun/bin/portia` for the rest of this skill.
 
 ## 2. Detect
 
