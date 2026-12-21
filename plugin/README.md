@@ -15,9 +15,7 @@ Point Portia at an epic or a large story in Jira or GitHub Issues with `/portia 
    /plugin install portia@portia
    ```
 
-2. Install the `portia` CLI, which the skills call. Run `/portia-setup` and it offers to install the CLI for you, or follow step 2 of [Install](https://github.com/mousedown/portia#install) in the main README.
-
-   The installer installs Bun if it is missing, clones Portia into `~/.portia` and links the `portia` command into `~/.bun/bin`. `--no-skills` leaves the skills to the plugin; without it the installer also links them into `~/.claude/skills`, and you will see each skill twice, as `/portia` and `/portia:portia`. Either one works.
+2. Install the `portia` CLI, which the skills call, yourself. Follow step 2 of [Install](https://github.com/mousedown/portia#install) in the main README. The plugin never installs it for you: `/portia-setup` stops and tells you if the CLI is missing.
 
 3. In the repository you want to work on, run `/portia-setup`. It detects your tracker, branch prefix and checks, and writes a profile, either in `~/.portia/profiles/` or committed to the repository as `portia.config.ts`.
 
@@ -29,7 +27,7 @@ You need [Claude Code](https://code.claude.com) and the [GitHub CLI](https://cli
 | --- | --- |
 | `/portia <KEY>` | Plan, then run, one epic or story to one reviewed PR. `<KEY>` is a Jira key or `GH-<number>` |
 | `/portia resume <KEY>` | Pick a run back up where it stopped |
-| `/portia-setup` | Install the CLI if it is missing and write the profile for this repository |
+| `/portia-setup` | Write the profile for this repository |
 
 ## What it runs, reads and sends
 
