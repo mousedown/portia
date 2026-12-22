@@ -34,6 +34,7 @@ You need [Claude Code](https://code.claude.com) and the [GitHub CLI](https://cli
 - **Your tracker.** Jira through its REST API, using `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` from your environment, or GitHub Issues through `gh`. It reads the epic and its tickets and writes the plan back to them.
 - **GitHub.** `git` and `gh` push branches, open pull requests and merge children onto the integration branch. Never `main`.
 - **Your machine.** Worker sessions run locally with `claude`. Run state, logs and profiles stay in `~/.portia`.
+- **Your repository's local Claude Code settings.** When you give a run the go, `/portia` adds deny rules to `.claude/settings.local.json` in that checkout. They only block commands and never allow one. They stay after the run; delete them from the `deny` list in that file to undo it.
 - **The plan page** loads its fonts from Google Fonts.
 - **An optional decision service**, off by default, is called only if your profile names one, with `JEV_API_KEY`.
 

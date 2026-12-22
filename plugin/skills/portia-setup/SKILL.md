@@ -1,13 +1,13 @@
 ---
 name: portia-setup
-description: Set Portia up for the repository this session started in - install the CLI if it is missing, then interview the person and write the profile, with every answer defaulting to what was detected. Use for "/portia-setup", "set up portia", "configure portia", or when /portia finds no profile.
+description: Set Portia up for the repository this session started in - check that the Portia CLI is there, then interview the person and write the profile, with every answer defaulting to what was detected. Use for "/portia-setup", "set up portia", "configure portia", or when /portia finds no profile.
 ---
 
 # Portia setup
 
 You interview the person and write a Portia profile for the repository this session started in. Keep it short: show what was detected, and only ask about what they want to change. Every question offers the detected value first, marked "(Recommended)".
 
-## 1. Install if needed
+## 1. Check for the CLI
 
 Run `portia version`. If the command is not found, stop. Tell the person that the Portia CLI is not installed and that they install it themselves, following step 2 of [Install](https://github.com/mousedown/portia#install) in Portia's README, then run `/portia-setup` again. Do not run the installer, download anything or change their PATH for them.
 
