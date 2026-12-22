@@ -5,11 +5,12 @@
 #
 # or, from a checkout:  ./scripts/install.sh
 #
-# It installs Bun if you do not have it, and the latest release of Portia (main until the
+# It installs a pinned Bun if you do not have it, checked against its SHA-256, and the latest release of Portia (main until the
 # first release). Everything goes under your home directory; it never uses sudo.
 #
 # Options:
-#   --ref <ref>  install this tag, branch or commit instead of the latest release
+#   --ref <ref>  install this tag, branch or commit instead of the latest release. A full
+#                commit hash pins the exact source: git checks the content against it.
 #   --design     also install headless Chromium for design checks
 #   --no-skills  install the CLI only, for the Claude Code plugin, which carries the skills
 #   --uninstall  remove the CLI link and the skill links (keeps ~/.portia)
@@ -135,13 +136,53 @@ ensure_bun() {
 	local bun_home="${BUN_INSTALL:-$HOME/.bun}"
 	has bun && return 0
 	if [ ! -x "$bun_home/bin/bun" ]; then
-		has curl || die "Bun is required, and installing it needs curl: https://bun.sh"
-		has unzip || die "Bun's installer needs unzip. Install it, then run this again."
-		say "Installing Bun (https://bun.sh)"
-		curl -fsSL https://bun.sh/install | bash >/dev/null || die "Could not install Bun: see https://bun.sh"
+		install_bun "$bun_home"
 	fi
 	export PATH="$bun_home/bin:$PATH"
 	has bun || die "Bun was installed but did not start: see https://bun.sh"
+}
+
+# One Bun version, from its GitHub release, run only once its SHA-256 matches. The hashes are
+# that release's SHASUMS256.txt. x64 takes the baseline build, which runs on every x64 CPU.
+install_bun() {
+	local bun_home="$1" version="1.2.17" target sum tmp
+	case "$(uname -s)-$(uname -m)" in
+	Darwin-arm64) target=darwin-aarch64 sum=9f55fd213f2f768d02eb5b9885aaa44b1e1307a680c18622b57095302a931af9 ;;
+	Darwin-x86_64) target=darwin-x64-baseline sum=a54b6a1778a522d8f8cf57c18095aca7642b009cf81613e48805fd82954fb0c1 ;;
+	Linux-aarch64 | Linux-arm64) target=linux-aarch64 sum=a0b996f48c977beb4e87b09a471ded7e63ee5c2fb4b72790c7ab4badbc147d6b ;;
+	Linux-x86_64) target=linux-x64-baseline sum=6ea1861db6a6cd44d1c8b4bafb22006f4ae49f6a2d077623bf3f456ada026d67 ;;
+	*) die "No pinned Bun for $(uname -s) $(uname -m). Install Bun from https://bun.sh, then run this again." ;;
+	esac
+	if [ -f /etc/alpine-release ]; then
+		case "$target" in
+		linux-aarch64) target=linux-aarch64-musl sum=e85feb78bbff552ff6dcde0d99a7618f20df4544efd6248d9e97939709bc9406 ;;
+		*) target=linux-x64-musl-baseline sum=db1264273691208b536253241cb7528a393f30139c60129947f60b0fa085bbfa ;;
+		esac
+	fi
+	has curl || die "Bun is required, and installing it needs curl: https://bun.sh"
+	has unzip || die "Installing Bun needs unzip. Install it, then run this again."
+	say "Installing Bun $version"
+	tmp="$(mktemp -d)"
+	curl -fsSL -o "$tmp/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-$target.zip" ||
+		die "Could not download Bun $version."
+	[ "$(sha256 "$tmp/bun.zip")" = "$sum" ] ||
+		die "The Bun download does not match its checksum, so it was not installed. Try again, or install Bun from https://bun.sh."
+	unzip -q "$tmp/bun.zip" -d "$tmp" || die "Could not unpack Bun."
+	mkdir -p "$bun_home/bin"
+	mv "$tmp/bun-$target/bun" "$bun_home/bin/bun"
+	chmod 755 "$bun_home/bin/bun"
+	ln -sfn bun "$bun_home/bin/bunx"
+	rm -rf "$tmp"
+}
+
+sha256() {
+	if has shasum; then
+		shasum -a 256 "$1" | cut -d ' ' -f 1
+	elif has sha256sum; then
+		sha256sum "$1" | cut -d ' ' -f 1
+	else
+		die "Checking the Bun download needs shasum or sha256sum."
+	fi
 }
 
 fetch_source() {
