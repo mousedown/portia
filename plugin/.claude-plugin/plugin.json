@@ -1,7 +1,7 @@
 {
 	"name": "portia",
-	"displayName": "Portia",
-	"version": "0.1.3",
+	"displayName": "Portia by mousedown",
+	"version": "0.1.4",
 	"description": "Take one epic or story from Jira or GitHub Issues, in any repository, to one reviewed PR: a spine first, then parallel waves of worktree workers.",
 	"author": {
 		"name": "Chris Anthony",
