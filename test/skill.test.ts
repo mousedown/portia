@@ -219,3 +219,28 @@ it("waits for an answer from the view at a parked stop, without a blocking dialo
 	expect(parked).not.toContain("`Q`");
 	expect(parked).toContain("stop the background wait first");
 });
+it("never offers to install the CLI, in the setup skill or the plugin README", () => {
+	const setup = readFileSync(
+		join(__dirname, "../plugin/skills/portia-setup/SKILL.md"),
+		"utf8",
+	);
+	const readme = readFileSync(join(__dirname, "../plugin/README.md"), "utf8");
+	expect(setup).not.toMatch(/install the CLI|install if needed/i);
+	expect(setup).toContain("Do not run the installer");
+	expect(readme).toContain("The plugin never installs it for you");
+});
+it("changes the checkout's settings only on the person's go, and says so first", () => {
+	const intake = skill.slice(
+		skill.indexOf("## 1. Intake"),
+		skill.indexOf("## 2. Load designs"),
+	);
+	const told = intake.indexOf("Say that the go also adds");
+	const go = intake.indexOf("Then wait for the person's go");
+	const run = intake.indexOf("run `portia permissions`");
+	expect(told).toBeGreaterThan(-1);
+	expect(go).toBeGreaterThan(told);
+	expect(run).toBeGreaterThan(go);
+	expect(
+		readFileSync(join(__dirname, "../plugin/README.md"), "utf8"),
+	).toContain("`.claude/settings.local.json`");
+});

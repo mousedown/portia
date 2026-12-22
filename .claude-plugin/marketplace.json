@@ -9,7 +9,7 @@
 			"name": "portia",
 			"source": "./plugin",
 			"description": "Take one epic or story from Jira or GitHub Issues to one reviewed PR: a spine first, then parallel waves of worktree workers.",
-			"version": "0.1.2",
+			"version": "0.1.3",
 			"homepage": "https://portia.run",
 			"license": "Apache-2.0",
 			"category": "development"
