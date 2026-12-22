@@ -48,10 +48,12 @@ This gives you the `/portia` and `/portia-setup` skills.
 **2. Install the CLI.** In a terminal:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash -s -- --no-skills
+curl -fsSLo install-portia.sh https://raw.githubusercontent.com/mousedown/portia/952e498c0272f193bbd4ca921b559d386a613484/scripts/install.sh &&
+  echo "f60e2a11ac9e68590a5ad6bbb426ebec418a3b19ee75a811c04cf6541b6393ab  install-portia.sh" | shasum -a 256 -c - &&
+  bash install-portia.sh --ref 952e498c0272f193bbd4ca921b559d386a613484 --no-skills
 ```
 
-`--no-skills` leaves the skills to the plugin. Until the CLI is installed, `portia` in Claude Code prints this command.
+This downloads the installer from one fixed commit and runs it only if its SHA-256 matches. `--ref` installs the CLI from that same commit, which git checks against its hash, and Bun, if you need it, is a fixed version with its own checksum. On Linux without `shasum`, use `sha256sum -c -`. `--no-skills` leaves the skills to the plugin.
 
 **3. Set up your repository.** In a new terminal:
 
@@ -156,15 +158,15 @@ Your project may need more: Postgres client tools if your profile sets `db`, Doc
 <details>
 <summary><b>Update or remove</b></summary>
 
-Run the installer again to update. Add a flag after `bash -s --` for anything else:
+To update, run the install command from the current version of this README, which names the newer commit. To remove Portia, run the copy of the installer that came with it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash -s -- --uninstall
+~/.portia/src/scripts/install.sh --uninstall
 ```
 
-| Flag | Does |
+| Installer flag | Does |
 | --- | --- |
-| `--ref <ref>` | Install this tag, branch or commit |
+| `--ref <ref>` | Install this tag, branch or commit. Only a full commit hash pins the exact source |
 | `--design` | Also install headless Chromium for design checks |
 | `--no-skills` | Install the CLI only, for when the Claude Code plugin carries the skills |
 | `--uninstall` | Remove the command and the skills. Your profiles and run state stay in `~/.portia` |
@@ -200,7 +202,9 @@ cd portia
 **Without the plugin.** The installer on its own links the skills into `~/.claude/skills` as well as installing the CLI:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mousedown/portia/main/scripts/install.sh | bash
+curl -fsSLo install-portia.sh https://raw.githubusercontent.com/mousedown/portia/952e498c0272f193bbd4ca921b559d386a613484/scripts/install.sh &&
+  echo "f60e2a11ac9e68590a5ad6bbb426ebec418a3b19ee75a811c04cf6541b6393ab  install-portia.sh" | shasum -a 256 -c - &&
+  bash install-portia.sh --ref 952e498c0272f193bbd4ca921b559d386a613484
 ```
 
 If you use both the plugin and this full install, you will see each skill twice, as `/portia` and `/portia:portia`. Either one works. The plugin lives in [`plugin/`](plugin/).

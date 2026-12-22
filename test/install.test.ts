@@ -68,3 +68,26 @@ it("installs no Bun whose checksum does not match", () => {
 	expect(existsSync(join(home, ".bun/bin/bun"))).toBe(false);
 	expect(existsSync(join(home, ".portia/src"))).toBe(false);
 });
+
+it("pins every install command in the README to one commit and its checksum", () => {
+	const readme = readFileSync(join(__dirname, "../README.md"), "utf8");
+	const refs = [
+		...readme.matchAll(
+			/raw\.githubusercontent\.com\/mousedown\/portia\/([^/]+)\/scripts\/install\.sh/g,
+		),
+	].map((m) => m[1] as string);
+	const flags = [...readme.matchAll(/install-portia\.sh --ref (\S+)/g)].map(
+		(m) => m[1] as string,
+	);
+	const sums = [
+		...readme.matchAll(
+			/echo "([0-9a-f]{64}) {2}install-portia\.sh" \| shasum -a 256 -c - &&/g,
+		),
+	];
+	expect(refs.length).toBeGreaterThan(0);
+	expect(new Set([...refs, ...flags]).size).toBe(1);
+	expect(refs[0]).toMatch(/^[0-9a-f]{40}$/);
+	expect(flags).toHaveLength(refs.length);
+	expect(sums).toHaveLength(refs.length);
+	expect(readme).not.toMatch(/curl[^\n]*\|\s*bash/);
+});

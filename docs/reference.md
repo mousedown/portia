@@ -134,7 +134,7 @@ For a **Jira** tracker you also need `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API
 
 ## Install
 
-See [Install](../README.md#install) in the README. The one-line `scripts/install.sh` installs Bun if it is missing, clones the latest release into `~/.portia/src`, links `src/cli/main.ts` into `~/.bun/bin/portia` and each skill in `skills/` (`portia`, `portia-setup`) into `$CLAUDE_CONFIG_DIR/skills/` (`~/.claude/skills/` when that is unset). Run from a checkout, it links that checkout instead. `--ref <tag>` picks a version, `--design` adds Chromium, `--no-skills` skips the skill links, and `--uninstall` removes the links and keeps `~/.portia`. The recommended install is the Claude Code plugin (`/plugin marketplace add mousedown/portia`, then `/plugin install portia@portia`) for the skills, namespaced as `/portia:portia` and `/portia:portia-setup`, plus the script with `--no-skills` for the CLI. From the first release, `bun add -g @mousedown/portia` will also install the CLI; until then the package is not on npm, so use the script.
+See [Install](../README.md#install) in the README. The README's command fetches `scripts/install.sh` from one commit, checks its SHA-256 and passes that commit as `--ref`. The script installs a pinned Bun, checked against its SHA-256, if Bun is missing, clones Portia into `~/.portia/src` at that commit (without `--ref`, at the latest release), links `src/cli/main.ts` into `~/.bun/bin/portia` and each skill in `skills/` (`portia`, `portia-setup`) into `$CLAUDE_CONFIG_DIR/skills/` (`~/.claude/skills/` when that is unset). Run from a checkout, it links that checkout instead. `--ref` takes a tag, branch or commit, and only a full commit hash pins the exact source, `--design` adds Chromium, `--no-skills` skips the skill links, and `--uninstall` removes the links and keeps `~/.portia`. The recommended install is the Claude Code plugin (`/plugin marketplace add mousedown/portia`, then `/plugin install portia@portia`) for the skills, namespaced as `/portia:portia` and `/portia:portia-setup`, plus the script with `--no-skills` for the CLI. From the first release, `bun add -g @mousedown/portia` will also install the CLI; until then the package is not on npm, so use the script.
 
 ---
 
@@ -1008,7 +1008,7 @@ The test suite includes an end-to-end run ([`test/e2e/fixture.test.ts`](../test/
 
 **CI**
 
-- [`ci.yml`](../.github/workflows/ci.yml) runs typecheck, lint and tests on every pull request and push to `main`, and the one-line install from an empty home on Linux and macOS.
+- [`ci.yml`](../.github/workflows/ci.yml) runs typecheck, lint and tests on every pull request and push to `main`, and the install from an empty home on Linux and macOS.
 - [`security.yml`](../.github/workflows/security.yml) scans the history for secrets, audits the workflows, and on a public repository runs CodeQL and dependency review.
 - [`release.yml`](../.github/workflows/release.yml) runs on a `v*` tag: it checks the tag against every declared version, runs the whole suite, publishes to npm with provenance from the `npm` environment, and writes the GitHub release with the notes in `release-notes/<tag>.md`.
 
